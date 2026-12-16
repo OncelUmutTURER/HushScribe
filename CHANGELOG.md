@@ -18,6 +18,27 @@ default changed, the entry tells you what was measured.
 
 Nothing yet.
 
+## [1.1.4] — 2026-12-16
+
+### Added
+
+- The live end-to-end checks written while chasing this week's bugs are now part
+  of the repo instead of living in a scratch folder: `bin/_stoptest.sh` (stop a
+  recording whose folder was moved out from under it), `bin/_quiettest.sh`
+  (nothing is drawn on screen while recording), `bin/_eventtest.sh` (the event log
+  fills up on a real recording). Each reproduces a real incident and prints
+  pass/fail. Some things a unit test cannot answer — whether a window appeared,
+  whether ffmpeg actually died — and those are exactly the ones that bit us.
+
+### Fixed
+
+- The publication checks still listed `CLAUDE.md` as a file that must never be
+  committed, from before it became the repo's agent guide in 1.1.0. The check
+  failed on its own stale list — a verification that cries wolf is worse than
+  none. `CLAUDE.local.md` is what it looks for now, and `*.local.md` is ignored
+  as a family so installation-specific notes can sit beside the code without
+  risk of being published.
+
 ## [1.1.3] — 2026-12-16
 
 ### Changed

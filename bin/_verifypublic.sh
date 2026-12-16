@@ -61,7 +61,11 @@ done
 
 echo
 echo "=== gizli dosyalar hiç commit edilmiş mi ==="
-for f in .env config.yaml glossary.md glossary-candidates.md CLAUDE.md \
+# CLAUDE.md ARTIK DEPOYA AİT (temizlenmiş ajan kılavuzu, 1.1.0'dan beri).
+# Kuruma özel yarısı CLAUDE.local.md'de ve burada aranan odur. Bu listeyi
+# güncellemeyi unutmak, yayın kontrolünü kendi başarısızlığıyla gürültüye
+# boğuyor — bir kez oldu.
+for f in .env config.yaml glossary.md glossary-candidates.md CLAUDE.local.md \
          TEST-OKUMA-METNI.md .publishcheck-patterns .update-check.json; do
   if [ -n "$(git log --all --oneline -- "$f" 2>/dev/null | head -1)" ]; then
     echo "  ✗ $f GEÇMİŞTE VAR"; FAIL=1

@@ -20,6 +20,9 @@ glossary-candidates.md
 # customer and product names, glossary paths, local device names — lives in
 # CLAUDE.local.md, which Claude Code also reads and which stays out of git.
 CLAUDE.local.md
+# kuruma özel kurulum notları (sözlük, cihaz adları, skill metni) — paylaşılacaksa
+# elden paylaşılır, depoya girmez
+*.local.md
 TEST-OKUMA-METNI.md
 
 # --- runtime state ------------------------------------------------------------

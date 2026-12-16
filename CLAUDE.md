@@ -5,9 +5,16 @@ whoever (or whatever) edits the code. The measurements behind the decisions are
 in **`ENGINEERING-NOTES.md`** — when a default looks arbitrary, it is in there
 with the experiment that produced it.
 
-If `CLAUDE.local.md` exists, read it too: it holds the operator's own setup —
-device names, customer and product vocabulary, glossary paths — which is
-deliberately kept out of this repo.
+Read any `*.local.md` next to this file too — `CLAUDE.local.md` holds the
+operator's own setup (device names, customer and product vocabulary, glossary
+paths) and there may be an installation note beside it. They are gitignored on
+purpose: everything in them is specific to one machine or one company.
+
+Things that live on the machine and **not** in this repo, so a fresh clone needs
+them created: `.env` (the Hugging Face token), `config.yaml` (from
+`config.example.yaml`), `glossary.md` (from `glossary.example.md`), the `venv`,
+the `~/.local/bin/meet` symlink, the launchd agent, and the assistant skill that
+writes action items. `meet check` tells you which of these is missing.
 
 ---
 
@@ -162,6 +169,18 @@ meet test              # the regression suite — must pass before shipping
 meet check             # installation health
 bin/_publishcheck.sh   # nothing private staged for commit
 bin/_release.sh 1.2.3  # VERSION + CHANGELOG + tag + release, together
+```
+
+Some things cannot be unit-tested — whether a window appeared on screen, whether
+ffmpeg actually died. Those have live end-to-end scripts, each reproducing a real
+incident and printing pass/fail:
+
+```bash
+bin/_stoptest.sh    # stop a recording whose folder was moved out from under it
+bin/_quiettest.sh   # nothing is drawn on screen while a recording runs
+bin/_eventtest.sh   # the event log fills up on a real recording
+bin/_snoozetest.sh  # the pause really holds
+bin/_synctest.sh    # capture-variant comparison (runs variants sequentially)
 ```
 
 Experiments that open the microphone will trigger automatic recording. Start them
