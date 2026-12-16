@@ -11,6 +11,8 @@
 #   meet lang {tr|en|auto}    kayıt sürerken dil işareti koy (kaydı bölmez)
 #   meet status               kayıt durumu
 #   meet events [klasör]      o toplantıda ne olduğu (cihazlar, menü, adımlar, hatalar)
+#   meet repair-mic [klasör] [--dry-run] | --scan
+#                             float32'yi s16 sanılmış ("512 kb/s") mikrofonu kurtarır
 #   meet trim [klasör] --suggest
 #                             sondaki konuşmasız kuyruğu bul (hiçbir şey kesmez)
 #   meet process [klasör]     transkript + diarization + action item (son toplantı varsayılan)
@@ -104,6 +106,12 @@ update.cmd_version(load_config())" ;;
                     echo
                     "$PY" "$ROOT/tests/test_stop_survives.py" || exit 1
                     echo
+                    "$PY" "$ROOT/tests/test_zombie_and_timeline.py" || exit 1
+                    echo
+                    "$PY" "$ROOT/tests/test_repairmic.py" || exit 1
+                    echo
+                    "$PY" "$ROOT/tests/test_rotation_backoff.py" || exit 1
+                    echo
                     "$PY" "$ROOT/tests/test_quiet_while_recording.py" || exit 1
                     echo
                     exec "$PY" "$ROOT/tests/test_langprior.py" ;;
@@ -115,6 +123,7 @@ update.cmd_version(load_config())" ;;
   split)            exec "$PY" "$ROOT/src/splitmeeting.py" "$@" ;;
   trim)             exec "$PY" "$ROOT/src/trimmeeting.py" "$@" ;;
   events)           exec "$PY" "$ROOT/src/showevents.py" "$@" ;;
+  repair-mic)       exec "$PY" "$ROOT/src/repairmic.py" "$@" ;;
   menubar)          exec "$PY" "$ROOT/src/menubar.py" "$@" ;;
   install-agent)    exec "$PY" "$ROOT/src/agent.py" install ;;
   uninstall-agent)  exec "$PY" "$ROOT/src/agent.py" uninstall ;;

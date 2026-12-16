@@ -159,7 +159,27 @@ def build(session: Path, cfg: dict) -> dict[str, list[list[float]]]:
     if sysp and _sane(sysp, session / "sys.wav", sr, "sys"):
         maps["sys"] = [[f, w] for f, w in _thin(sysp)]
 
+    # `meet repair-mic` ile kurtarılmış kayıt: parça logundaki `size=` baytları
+    # 4 baytlık float32 örnekleri sayıyor, onarılmış mic.wav ise 2 baytlık s16.
+    # Bunu bilmeden kurulan harita dosyayı iki kat uzun sanır — ve %80 kapsama
+    # kontrolünden GEÇER, yani sessizce yanlış olurdu.
+    mic_sr = sr
+    marker = session / "mic.repair.json"
+    if marker.exists():
+        try:
+            bps = int(json.loads(marker.read_text(encoding="utf-8"))
+                      .get("log_bytes_per_sample", 2))
+        except (OSError, ValueError, json.JSONDecodeError):
+            print("  ⚠ mic.repair.json okunamadı — mic zaman haritası kurulmadı")
+            bps = 0
+        if bps <= 0:
+            mic_sr = 0
+        else:
+            mic_sr = sr * bps // 2
+
     parts, complete = mic_parts(session)
+    if mic_sr == 0:
+        parts = []
     if parts and not complete:
         print("  ⚠ mikrofon parça logları eksik — mic zaman haritası kurulmadı")
         parts = []
@@ -167,10 +187,10 @@ def build(session: Path, cfg: dict) -> dict[str, list[list[float]]]:
     if len(parts) == 1:
         # Tek parça: `_assemble_mic` gecikme UYGULAMADAN dosyayı olduğu gibi
         # mic.wav yapıyor, yani dosya konumu = parçanın kendi konumu.
-        micp = [(f, parts[0][0] + w) for f, w in log_pairs(parts[0][1], sr)]
+        micp = [(f, parts[0][0] + w) for f, w in log_pairs(parts[0][1], mic_sr)]
     else:
         for delay, log in parts:
-            for f, w in log_pairs(log, sr):
+            for f, w in log_pairs(log, mic_sr):
                 micp.append((delay + f, delay + w))
         micp.sort(key=lambda x: x[0])
     # Harita monoton olmalı: parçalar çakışırsa (ölmeyen eski ffmpeg) duvar

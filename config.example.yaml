@@ -214,6 +214,13 @@ guard:
   watch_channel_drift: true
   channel_stall_s: 150
   mic_dead_strikes: 3     # 3 × poll_s = 12 s dead before the stream is rebuilt
+  # If the freshly rebuilt part ALSO stays silent without ever producing sound, wait
+  # twice as long each time (12 -> 24 -> 48 ... s), up to this. Why: some Bluetooth
+  # headsets drop to digital silence by themselves while you listen; measured in
+  # 2026-12, 130 of 207 rebuilt parts were rebuilt again without ever producing sound
+  # (one rebuild every 43 s). Resets as soon as sound is heard, so a genuinely dropped
+  # HFP stream is still rebuilt after the first 12 s.
+  mic_dead_backoff_max_s: 300
 
   # The brake must be a RATE, not a total. With a fixed total of 15, a 68-minute
   # meeting used all of them by minute 50 and the last 9 minutes were unprotected.

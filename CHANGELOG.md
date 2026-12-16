@@ -18,6 +18,51 @@ default changed, the entry tells you what was measured.
 
 Nothing yet.
 
+## [1.2.0] — 2026-12-17
+
+Everything here came from reading the logs of the last two weeks' 40 meetings.
+
+### Fixed
+
+- **Every microphone rotation after the first lost 23 seconds of audio.** The
+  guard waited for its own already-dead ffmpeg, because a zombie process passes
+  the `kill(pid, 0)` check: 15 + 5 + 3 s of timeouts, then a false "still alive
+  after SIGKILL". Measured over 29 meetings: first rotation 0.4 s gap, the next
+  356 rotations 23.3–24.2 s — 2 h 19 min of the microphone not recorded in two
+  weeks. Our own children are now reaped (`waitpid WNOHANG`); the gap returns to
+  the first rotation's 0.4 s. Stopping a rotated recording also drops from ~22 s
+  to near-instant, which removes the window for a second stop and a stray part.
+- **The timeline correction ran on 14 of 89 transcripts since it shipped.** The
+  stop deleted the microphone part logs the correction is built from, before the
+  transcription ran. Part logs are now kept (only the audio is deleted), `meet
+  audit` only removes a large log once both channel maps exist, and the warning
+  says which map was missing instead of "progress log could not be read".
+- A short recording that finished transcribing within four seconds raised a
+  "transcript did not start" alarm (exit code 0 was treated as failure).
+
+### Changed
+
+- **Rebuilding a silent microphone backs off.** The headset goes digitally
+  silent while you only listen; 130 of 207 rebuilt parts in six meetings were
+  rebuilt again without ever producing a sound. A part that has produced sound
+  is still rebuilt after 12 s; a fresh part that stays silent waits 24, 48, 96 …
+  s, up to `guard.mic_dead_backoff_max_s` (300). Any sound resets it. The default
+  applies without touching `config.yaml`.
+- Every stop records the capture deficit and the ffmpeg version
+  (`stop.log`, `events.jsonl` → `kayit.durdu`). The deficit, a median 6.4% short
+  for months, went to 0.0–0.1% on 2026-12-14 — the day Homebrew upgraded ffmpeg
+  to 9.1. Not proven to be the cause; if it returns, the record will show when.
+
+### Added
+
+- `meet repair-mic` recovers microphone channels stored at 512 kb/s. They are
+  not noise: the device sent 32-bit float samples that ffmpeg wrote as 16-bit.
+  Four past meetings are recoverable (85/86 loud blocks speech-like in the one
+  that was written off as unrecoverable). It refuses unless the byte rate, the
+  16-bit reading and the float reading all agree, and keeps the original.
+- `ENGINEERING-NOTES.md` lists the proposals that were measured and rejected, so
+  they are not re-proposed without new evidence.
+
 ## [1.1.4] — 2026-12-16
 
 ### Added

@@ -123,6 +123,46 @@ Controlled test (`bin/_droptest.sh`, continuous 440 Hz tone, same device, sequen
 The mechanism is `min_hard_comp`, which defaults to 0.1 s. Keep
 `async_compensation: false`.
 
+### The timeline correction that almost never ran
+
+Measured 2026-12-16 by reading every `process.log` since the correction shipped:
+**75 of 89 transcripts (2026-10-22 → 2026-12-16) were never corrected**, 30 of
+35 in the last two weeks alone. Each said "mikrofon parça logları eksik".
+
+The cause was in the stop, not in `timeline.py`. `_cleanup_parts` deleted each
+microphone part's `.wav` **and its `.log`** as soon as the merge was verified —
+and the transcription, which builds the map from those logs, runs afterwards.
+`mic_parts()` correctly refused an incomplete set, rule 1 above correctly
+refused to correct one channel alone, and so nothing was corrected while every
+check behaved as designed. The message printed underneath made it harder to
+see: "ffmpeg progress log could not be read", although the sys map was fine.
+
+Fix: the stop deletes only the audio (that is where the space went: 203 files /
+2.7 GB in 30 meetings); part logs stay (≈0.4 MB for a 40-minute part).
+`meet audit` only touches a big log once `timeline.json` holds **both** maps,
+and the warning names the real reason. Meetings recorded before the fix cannot
+be corrected retroactively — their part logs are gone.
+
+### Update 2026-12-16: the deficit disappeared after an ffmpeg upgrade
+
+| period | meetings | `sys.wav` short of the wall clock |
+|---|---|---|
+| 2026-12-02 → 12-11 | 26 / 26 | **5.5% – 11.6%** (median ≈ 6.3%) |
+| 2026-12-15 → 12-16 | 8 / 8 | **0.0% – 0.1%** |
+
+Checked against `start.log` / `stop.log` clock times as well, not only ffmpeg's
+own counter (e.g. 1,195 s by the clock vs 1,122 s of audio before; 2,945 s vs
+2,942 s after). No code changed in between. What did change: Homebrew upgraded
+ffmpeg to 9.1 on 2026-12-14 21:41 UTC (`Lavf62.12.100` → `Lavf63.16.100` in the
+logs), and the same day a HAL audio plug-in was added or removed
+(`/Library/Audio/Plug-Ins/HAL` modified 15:44 UTC). **Which of the two fixed
+it is not proven**; the upgrade is the stronger candidate because it is the
+component that timestamps and delivers the samples. Every stop now writes the
+deficit and the ffmpeg version to `stop.log` and `events.jsonl`
+(`yakalama_acigi_yuzde`, `ffmpeg`), so if it returns, the day and the version
+are on record. The timeline correction stays: it costs nothing when the
+deficit is zero.
+
 ---
 
 ## Process hygiene
@@ -158,6 +198,36 @@ transcribing the same meeting, each loading ~3 GB of models.
 
 **Any new code in the guard that calls `write_state()` must re-check `read_state()`
 immediately before writing.**
+
+### A zombie is not alive: the rotation that waited 23 seconds
+
+Measured 2026-12-16 from `mic.parts.json` in 29 meetings: the **first**
+microphone rotation of every meeting left a 0.4 s gap; **every later one**
+(356 of them) left 23.3–24.2 s. Two hours and nineteen minutes of the
+operator's voice were not recorded in two weeks — 10.6% of all recorded time,
+up to a third of some meetings. In 74 of those gaps the microphone had speech
+within the first three seconds of the new part, so the start of a sentence was
+almost certainly lost.
+
+`_alive()` used `os.kill(pid, 0)`, which also succeeds for a **zombie**. The
+first microphone ffmpeg is started by `meet start`, which exits; launchd
+inherits and reaps it, so it dies cleanly. Every later part is started by the
+guard itself, which never `wait()`ed for it. SIGINT killed it at once, it
+stayed a zombie, and `_stop_pid` waited out every timeout — 15 + 5 + 3 = 23 s —
+then logged "still alive after SIGKILL", a line that appeared 356 times and
+looked like a ghost-process problem. Python reaped the zombie only at the next
+`Popen`, i.e. when the new part was spawned.
+
+Two side effects of the same wait: stopping a recording that had rotated took
+22–23 s, long enough for the watcher to start a second `meet stop` (the lock
+caught all four) and for the guard, still alive, to begin one more rotation —
+11 meetings were left with a stray `mic.partNN.wav`.
+
+Fix: `_alive` first tries `os.waitpid(pid, WNOHANG)`; a zombie child is reaped
+and reported dead, and anything that is not our child falls through to the old
+check, so another process is never declared dead. The test reproduces the
+field number exactly — the old code takes 23.3 s, the new 0.2 s — and also
+asserts that a process ignoring SIGINT and SIGTERM is still killed.
 
 ---
 
@@ -388,6 +458,25 @@ dBFS). Once the path settles it works fine (−28.6 dBFS). **Wait at least 20 se
 after any device change** before trusting a measurement. This trap was fallen into once
 and a wrong diagnosis was reported.
 
+**A Bluetooth headset can go digitally silent while you are only listening.**
+The dead-stream rule (−80 dBFS for 12 s → rebuild) cannot tell that from a
+torn-down HFP stream. Measured on the operator's headset, 2026-12-02…16:
+all 385 rotations were triggered by digital silence; in five meetings 53
+silences of 12–43 s came back to speech level **in the same stream**; in six
+meetings 130 of 207 rebuilt parts were rebuilt again without ever producing a
+sound (one rebuild every 43 s while listening); and where the 40-rebuild
+ceiling was reached, the final unrotated stream ran for 49 minutes and
+recorded 3,058 words. `size=` kept growing through the silence in all 168
+rotated parts checked in older logs, so "bytes stopped arriving" is not a
+usable signal either.
+
+Rebuilding cannot simply be switched off — a real HFP drop does happen, and on
+2026-09-08 the headset only settled on the fifth attempt. So the rule now backs
+off: a part that has produced sound is still rebuilt after 12 s; if the new
+part also stays silent without ever producing sound, the wait doubles each
+time (24, 48, 96 … s) up to `mic_dead_backoff_max_s` (300 s), and any sound
+resets it.
+
 **A Bluetooth headset is two CoreAudio devices** — a 1-channel 16 kHz HFP microphone and
 a 2-channel 44.1 kHz A2DP output. That is why yours appears twice in Audio MIDI Setup.
 
@@ -525,6 +614,31 @@ Three things learned building it:
   the current part instead, and waits at least 45 seconds.
 - **Chase only "too fast".** "Too slow" is already caught by the existing level
   check; wiring both to the same response means two things reacting to one event.
+
+#### Update 2026-12-16: it was float32, and it is recoverable
+
+The bytes were not garbage. The device delivered **32-bit float** samples while
+ffmpeg declared `pcm_s16le` and copied them unchanged: 16,000 samples × 4 bytes
+= 512 kb/s. The clues were all in the table above — every other 16-bit word is
+zero (the low half of a float's mantissa), values cluster on multiples of 8192
+(the high half: `0x3800` = 2⁻¹⁵ = 1/32768). The f32 reinterpretation failed
+because of alignment: the WAV header ffmpeg writes is 78 bytes, not 44, and
+78 is not a multiple of 4, so reading raw data from the start of the file as
+f32 is two bytes off. Read from the `data` chunk, 85 of 86 loud one-second
+blocks have speech-like correlation and the file lasts 2,400.3 s against a
+wall clock of 2,400.8 s.
+
+It was not one meeting either. A scan of every folder found the 2× signature
+in six; four are this exact float32 case (2026-10-09-1832, 2026-12-02-1002,
+2026-12-02-1556, 2026-12-11-1830 and its split half), two are something else
+(2026-10-06-1001 is 4% invalid even as f32; 2026-09-30-1400 is 1.67×, not 2×)
+and are left alone. `meet repair-mic` checks three conditions before touching
+anything — 2× byte rate, noise as s16, valid speech as f32 — renames the
+original instead of deleting it, and leaves `mic.repair.json` so the timeline
+reads the part log's byte counts as 4-byte samples (without that, the map
+believes the file is twice as long and still passes the 80% coverage check).
+All six happened before the ffmpeg 9.1 upgrade and before the start-time rate
+check; none since.
 
 ### A dialog is not the only thing a customer can see
 
@@ -789,7 +903,29 @@ the old flat name). Do not hard-code these three filenames anywhere.
   processes, an app holding a stream. Next test: `killall coreaudiod` followed by
   `meet cpu`.
 - **The root cause of the capture deficit** (5–18% of samples never arriving) is still
-  unknown. The timeline correction makes it harmless for transcripts, but the audio is
-  genuinely missing those samples.
+  unknown, but it **stopped on 2026-12-14** together with an ffmpeg 8 → 9.1 upgrade and
+  a HAL plug-in change (see "Update 2026-12-16" above). Which one is not proven; the
+  per-stop record will show if it returns.
+- **Two microphone corruptions that are not the float32 case** (2026-10-06-1001,
+  2026-09-30-1400). `meet repair-mic` refuses them; nobody has looked further.
 - **Whether the ghost-ffmpeg leak ever caused microphone silence.** Plausible, never
   proven.
+
+---
+
+## Considered and rejected
+
+Proposals that were examined against the measurements above and turned down, so
+they are not re-proposed without new evidence. Decided 2026-12-16.
+
+| proposal | decision | why (measured) |
+|---|---|---|
+| Lower `vad_join_gap_s` 5.0 → 1.0 to speed up transcription | rejected | Transcription is not slow (median 0.12× real time over 35 meetings), and 1.0 means 199 windows / 100 min of padded work against 114 / 57 at 5.0 — 1.75× slower. |
+| Stop the recording when the microphone has been silent for 2 minutes | rejected | Never stop without asking. The headset is digitally silent whenever the operator listens (see Bluetooth traps); a 45 s mic window has a median of −64.9 dBFS. |
+| Put the ~200 glossary terms into whisper's `initial_prompt` | rejected | 10 terms 9/10 correct, 27 or 40 terms 6/10; long prompts leak into the transcript. Limit is 16 (docs/GLOSSARY.md). |
+| Correct ASR errors by fuzzy matching | rejected | Would have rewritten "insight" ×80, "pilot" ×38, "of" ×1015 in 82 real transcripts. A tool that *suggests* candidates for a human to verify is still welcome. |
+| Measure the channel data rate with `os.stat()` | rejected | ffmpeg buffers WAV output; `stat` read 0 for six seconds. The progress counter is right from the first line. |
+| Switch diarization to `speaker-diarization-precision-2` | rejected | Paid, runs in pyannoteAI's cloud — audio would leave the machine. No measured diarization problem. |
+| Trim the silent tail automatically | rejected | Never cut without asking. The first detector invented a 36-minute tail; the current offer-and-ask flow worked when it was needed. |
+| CPU alarm in the guard using `ps -o pcpu` | rejected | `ps -o pcpu` gave 0.2 / 26.0 / 0.2 / 17.2 for one process; the capture processes use 1–2%. No CPU incident on record. |
+| `meet events --since <time>` | deferred | Harmless, low value (per-meeting logs are small). If done: define the day for a bare time, read the rotated `.jsonl.1`, never hide lines without a timestamp. |

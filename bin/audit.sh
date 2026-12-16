@@ -81,6 +81,10 @@ for d in "$M"/*/; do
   for l in "$d"*.log; do
     [ -f "$l" ] || continue
     if [ ! -f "$d/timeline.json" ]; then continue; fi
+    # Yalnızca sys haritası olan bir timeline.json, mikrofon loglarına hâlâ
+    # muhtaç demektir (2026-12: 75 transkript böyle kaldı). İki harita yoksa dokunma.
+    full=$(python3 -c "import json,sys;m=json.load(open(sys.argv[1])).get('maps',{});print(1 if 'mic' in m and 'sys' in m else 0)" "$d/timeline.json" 2>/dev/null || echo 0)
+    if [ "$full" != "1" ]; then continue; fi
     big=$(python3 -c "import os;print(1 if os.path.getsize('$l')>2_000_000 else 0)")
     if [ "$big" = "1" ]; then
       BIGLOG+=("$l"); LOG_MB=$(python3 -c "print(round($LOG_MB + $(mb "$l"),1))")

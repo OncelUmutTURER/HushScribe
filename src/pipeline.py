@@ -191,10 +191,11 @@ def do_transcribe(session: Path, cfg: dict) -> Path:
     tl = TL.save(session, cfg)
     # TEK KANALI düzeltmek iki kanalı düzeltmemekten KÖTÜ: kanallar farklı
     # oranlarda kayıyor, birini taşıyıp ötekini bırakmak farkı büyütür.
+    partial = False
     if tl and not {"mic", "sys"} <= set(tl["maps"]):
         print(f"  ⚠ yalnızca {sorted(tl['maps'])} için harita var — "
               f"zaman ekseni düzeltmesi UYGULANMADI")
-        tl = None
+        tl, partial = None, True
     if tl:
         mic_segs = TL.apply(tl["maps"].get("mic", []), mic["segments"])
         sys_segs = TL.apply(tl["maps"].get("sys", []), sys_segs)
@@ -206,8 +207,11 @@ def do_transcribe(session: Path, cfg: dict) -> Path:
     else:
         mic_segs = mic["segments"]
         meta["timeline_corrected"] = False
-        print("  ⚠ ffmpeg ilerleme logu okunamadı — zaman ekseni DÜZELTİLMEDİ "
-              "(kanallar birbirinden kaymış olabilir)")
+        # Sebebi doğru söyle: 75 transkriptte burası "ilerleme logu okunamadı"
+        # yazdı, oysa sys haritası vardı — eksik olan mikrofon parça loglarıydı.
+        if not partial:
+            print("  ⚠ ffmpeg ilerleme logu okunamadı — zaman ekseni DÜZELTİLMEDİ "
+                  "(kanallar birbirinden kaymış olabilir)")
 
     rows = merge(mic_segs, sys_segs, cfg["me"]["label"])
     rows, dropped = drop_bleed(rows, cfg["me"]["label"])

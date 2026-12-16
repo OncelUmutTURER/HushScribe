@@ -48,8 +48,32 @@ SNOOZE = ROOT / ".autostart-snooze"
 # ==========================================================================
 
 def _alive(pid: int | None) -> bool:
+    """Süreç gerçekten yaşıyor mu.
+
+    ZOMBİ CANLI DEĞİLDİR. `os.kill(pid, 0)` ölmüş ama ebeveyni tarafından henüz
+    toplanmamış (zombi) bir süreç için de başarılı döner. Guard rotasyonda kendi
+    başlattığı mikrofon ffmpeg'ini durdururken tam bu oluyordu: ffmpeg SIGINT'le
+    hemen ölüyor, guard onu `wait` etmediği için zombi kalıyor, `_stop_pid` onu
+    canlı sanıp bütün zaman aşımlarını bekliyordu (15 + 5 + 3 sn). Ölçüldü
+    (2026-12-02…16, 29 toplantı): ilk rotasyon — ffmpeg'i guard değil `meet start`
+    başlatmış, launchd topluyor — 29'unda da 0,4 sn boşluk; sonraki 356 rotasyon
+    23,3–24,2 sn. İki haftada mikrofonun 2 sa 19 dk'sı hiç kaydedilmedi ve her
+    rotasyonda guard.log "SIGKILL'den sonra da hayatta" diye yalan yazdı.
+
+    Bizim çocuğumuzsa önce topla (WNOHANG — beklemez). Çocuğumuz değilse
+    `ChildProcessError` gelir ve eski yola düşülür; başka bir sürecin pid'i
+    asla "öldü" sayılmaz.
+    """
     if not pid:
         return False
+    try:
+        done, _status = os.waitpid(pid, os.WNOHANG)
+        if done == pid:
+            return False          # zombiydi, şimdi toplandı
+    except ChildProcessError:
+        pass                      # bizim çocuğumuz değil — kill(0) karar versin
+    except OSError:
+        pass
     try:
         os.kill(pid, 0)
         return True
@@ -997,7 +1021,34 @@ def _loopback_selftest(cfg: dict, session: Path) -> None:
 _SILENT_STREAK: dict[str, int] = {"sys": 0, "mic": 0}
 _WARNED: set[str] = set()
 _MIC_WAS_LIVE = {"v": False}
-_MIC_DEAD: dict = {"strikes": 0, "restarts": 0, "times": []}
+_MIC_DEAD: dict = {"strikes": 0, "restarts": 0, "times": [],
+                   # geri çekilme (bkz. _dead_strikes_needed): şu anki parça,
+                   # bu parçada hiç ses duyuldu mu, ardışık "sessiz parça" sayısı
+                   "part": None, "heard": False, "chain": 0, "ours": None}
+
+
+def _dead_strikes_needed(g: dict, chain: int) -> int:
+    """Bu parçayı sessizlik yüzünden yeniden kurmadan önce kaç tur beklenecek.
+
+    NEDEN GERİ ÇEKİLME. Kullanılan Bluetooth kulaklık sen konuşmazken kendi
+    kendine dijital sessizliğe (−90…−98 dBFS) iniyor; seviye bunu kopmuş HFP
+    akışından ayıramıyor. Ölçüldü (2026-12-02…16):
+      · 5 toplantıda ≥12 sn'lik 53 dijital sessizlik AYNI akışta kendiliğinden
+        konuşmaya döndü (en uzunu 43 sn);
+      · 6 toplantıda rotasyonla açılan 207 ara parçanın 130'u HİÇ ses üretmeden
+        yeniden döndürüldü — sen dinlerken 43 sn'de bir zincirleme rotasyon;
+      · 40'lık tavan dolunca rotasyonsuz kalan son akış 2026-12-15-1859'da
+        49 dk boyunca 3058 kelime kaydetti.
+    Ama gerçek HFP kopması da var (Teams testinde akış −94'te kaldı) ve
+    2026-09-08'de kulaklık ancak beşinci kurulumda oturdu — yani yeniden kurmayı
+    kapatmak yanlış olur. Orta yol: bir parça ses üretmişse eskisi gibi
+    `mic_dead_strikes` turda kur; yeni parça da hiç ses üretmeden susuyorsa her
+    seferinde iki kat bekle, `mic_dead_backoff_max_s`'de dur. Ses duyulunca sıfırlanır.
+    """
+    base = int(g.get("mic_dead_strikes", 3))
+    poll = max(1.0, float(g.get("poll_s", 4)))
+    cap = max(base, int(float(g.get("mic_dead_backoff_max_s", 300)) // poll))
+    return min(cap, base * (2 ** max(0, chain)))
 
 
 _MIC_RATE: dict = {"file": None, "size0": 0, "t0": 0.0, "warned": False}
@@ -1210,28 +1261,48 @@ def _recover_mic(cfg: dict, st: dict, session: Path, stamp: str) -> None:
     if _MIC_DEAD["restarts"] >= max_restarts:
         return
 
-    wav = session / f"mic.part{st['mic']['part']:02d}.wav"
+    part = st["mic"]["part"]
+    if _MIC_DEAD["part"] != part:
+        # Yeni parça. Bizim sessizlik rotasyonumuz değilse (cihaz değişti, hız
+        # kontrolü, elle) geri çekilme zinciri baştan başlar.
+        if _MIC_DEAD["ours"] != part:
+            _MIC_DEAD["chain"] = 0
+        _MIC_DEAD["part"], _MIC_DEAD["heard"], _MIC_DEAD["strikes"] = part, False, 0
+
+    wav = session / f"mic.part{part:02d}.wav"
     lvl = _tail_rms_db(wav, 8)
     if lvl is None:
         return
     if lvl >= float(g.get("mic_dead_db", -80)):
         _MIC_DEAD["strikes"] = 0
+        _MIC_DEAD["heard"], _MIC_DEAD["chain"] = True, 0
         return
 
     _MIC_DEAD["strikes"] += 1
-    if _MIC_DEAD["strikes"] < int(g.get("mic_dead_strikes", 3)):
+    need = _dead_strikes_needed(g, _MIC_DEAD["chain"])
+    if _MIC_DEAD["strikes"] < need:
         return
 
+    waited = _MIC_DEAD["strikes"] * float(g.get("poll_s", 4))
     _MIC_DEAD["strikes"] = 0
+    # Bu parça hiç ses üretmediyse zincir uzar (bir sonraki bekleme iki kat);
+    # ses üretmiş bir parçadan sonra açılan yeni parça ilk adımdan başlar.
+    _MIC_DEAD["chain"] = (_MIC_DEAD["chain"] + 1) if not _MIC_DEAD["heard"] else 1
     _MIC_DEAD["restarts"] += 1
     _MIC_DEAD["times"].append(now)
     try:
         name, idx = _pick_mic(cfg)
     except SystemExit:
         return
-    print(f"[guard {stamp}] ⚠ mikrofon dijital sessizlikte ({lvl:.0f} dBFS) — "
-          f"akış yeniden kuruluyor ({_MIC_DEAD['restarts']}/{max_restarts})", flush=True)
+    print(f"[guard {stamp}] ⚠ mikrofon dijital sessizlikte ({lvl:.0f} dBFS, "
+          f"{waited:.0f} sn) — akış yeniden kuruluyor "
+          f"({_MIC_DEAD['restarts']}/{max_restarts}; sonraki bekleme "
+          f"{_dead_strikes_needed(g, _MIC_DEAD['chain']) * float(g.get('poll_s', 4)):.0f} sn)",
+          flush=True)
+    E.log(session, "guard.mikrofon.sessizlik.rotasyon", seviye_db=round(lvl, 1),
+          bekledi_s=waited, zincir=_MIC_DEAD["chain"])
     _rotate_mic(cfg, st, session, name, idx)
+    _MIC_DEAD["ours"] = st.get("mic", {}).get("part")
     if _MIC_DEAD["restarts"] >= max_restarts:
         notify("⚠ Mikrofon kopma sınırına ulaşıldı",
                "Kaydın kalanı korumasız. Kulaklık yerine MacBook mikrofonu daha güvenli.",
@@ -1584,9 +1655,14 @@ def _stop_body(cfg: dict, st: dict, session: Path) -> None:
               f"({', '.join(p['device'] for p in parts)}) ve birleştirildi")
 
     mic_s, sys_s = _dur(session / "mic.wav"), _dur(session / "sys.wav")
+    gap_pct, lavf = _capture_deficit(session, sys_s)
+    if gap_pct is not None:
+        print(f"  yakalama açığı: sys.wav duvar saatinden %{gap_pct:.1f} kısa"
+              f"  (ffmpeg {lavf or '?'})")
     E.both(session, meetings_dir(cfg), "kayit.durdu",
            mic_s=round(mic_s, 1), sys_s=round(sys_s, 1),
-           fark_s=round(abs(mic_s - sys_s), 1), parcalar=len(parts))
+           fark_s=round(abs(mic_s - sys_s), 1), parcalar=len(parts),
+           yakalama_acigi_yuzde=gap_pct, ffmpeg=lavf)
     E.log(session, "cihazlar", **E.snapshot(cfg, "kayit-sonrasi"))
 
     mins = int(sys_s // 60)
@@ -1597,6 +1673,35 @@ def _stop_body(cfg: dict, st: dict, session: Path) -> None:
         _start_transcription(session)
     else:
         print(f"  İşlemek için: meet transcribe \"{session}\"")
+
+
+def _capture_deficit(session: Path, sys_s: float) -> tuple[float | None, str | None]:
+    """sys.wav duvar saatinden yüzde kaç kısa · kaydı yazan ffmpeg sürümü.
+
+    NEDEN HER DURDURMADA YAZILIYOR. Bu açık projenin en önemli bulgusuydu
+    (medyan %6,4, en kötü %13,8) ve kök sebebi hiç bulunamadı. 2026-12-02…11
+    arasındaki 26 toplantının hepsinde %5,5–11,6 idi; 2026-12-14 21:41'de
+    Homebrew ffmpeg 8.x → 9.1'e (libavformat 62.12 → 63.16) güncellendi ve
+    sonraki 8 toplantının hepsinde %0,0–0,1 oldu — başlama/durma saatleriyle
+    de doğrulandı. Aynı gün bir HAL ses eklentisi de değişti; sebep KANITLANMADI.
+    Geri dönerse hangi gün ve hangi ffmpeg ile döndüğü buradan okunacak.
+    Okunamazsa (None, …) döner; hiçbir şey uydurmaz.
+    """
+    log = session / "sys.ffmpeg.log"
+    lavf = None
+    try:
+        head = log.read_bytes()[:4096].decode("utf-8", "replace")
+        m = re.search(r"Lavf([\d.]+)", head)
+        lavf = f"Lavf{m.group(1)}" if m else None
+    except OSError:
+        pass
+    pts = _progress_points(log)
+    if not pts or sys_s <= 0:
+        return None, lavf
+    wall = pts[-1][1]
+    if wall < 30:
+        return None, lavf          # çok kısa kayıtta oran anlamsız
+    return round((wall - sys_s) / wall * 100, 2), lavf
 
 
 def _argv(pid: int) -> str:
@@ -1666,7 +1771,15 @@ def _start_transcription(session: Path) -> None:
     # etmek günler sürdü; sessizce başlamayan bir süreç, hiç denenmemişten
     # ayırt edilemiyordu. Birkaç saniye bekleyip gerçekten ayakta mı diye bak.
     time.sleep(4)
-    if proc.poll() is not None or _transcription_running(session) is None:
+    rc = proc.poll()
+    if rc == 0:
+        # ÇIKIŞ KODU 0 = BAŞARI. Kısa bir kayıt dört saniyeden önce bitebiliyor;
+        # eskiden bu da "TRANSKRİPT BAŞLAMADI" sayılıp hata bildirimi gidiyordu
+        # (2026-12-04-1831: 16 sn'lik kayıt, transkript yazılmıştı, alarm çaldı).
+        E.log(session, "transkript.erken.bitti", exit=0)
+        print("  Transkript birkaç saniyede bitti (kısa kayıt).")
+        return
+    if rc is not None or _transcription_running(session) is None:
         tail = ""
         try:
             tail = (session / "process.log").read_text(
@@ -1768,17 +1881,24 @@ def _cleanup_parts(session: Path, parts: list[dict], merged: Path) -> None:
         if _dur(merged) < psum - 5:
             print("  ⚠ birleşik dosya parçalardan kısa — parçalar SİLİNMEDİ")
             return
+        # YALNIZCA SES SİLİNİR, LOGLAR KALIR. Parça logları zaman ekseni
+        # düzeltmesinin kaynağı (timeline.py, `size=`/`time=` çiftleri) ve
+        # transkript bu fonksiyondan SONRA çalışıyor. Eskiden loglar da burada
+        # siliniyordu; timeline "parça logları eksik" deyip mikrofon haritasını
+        # kurmuyor, tek kanal düzeltilmediği için hiçbiri düzeltilmiyordu.
+        # Ölçüldü: 2026-10-22'den 2026-12-16'ya 89 transkriptin 75'inde düzeltme
+        # bu yüzden UYGULANMADI. Loglar küçük (40 dk'lık parça ≈ 0,4 MB); yer
+        # kaplayan wav'lar. Büyük logları `meet audit`, harita yazıldıktan sonra
+        # temizliyor.
         freed = 0
         for p in parts:
             f = session / p["file"]
             if f.exists():
                 freed += f.stat().st_size
                 f.unlink()
-            lg = session / p["log"]
-            if lg.exists():
-                lg.unlink()
         if freed:
-            print(f"  {len(parts)} parça silindi ({freed/1e6:.0f} MB)")
+            print(f"  {len(parts)} parça sesi silindi ({freed/1e6:.0f} MB); "
+                  f"loglar zaman haritası için tutuldu")
     except OSError as exc:
         print(f"  ⚠ parça temizliği yapılamadı: {exc}")
 

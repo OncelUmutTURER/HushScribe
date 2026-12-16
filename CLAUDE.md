@@ -145,6 +145,7 @@ meet events <folder>        # what happened: devices, menu choices, steps, error
 meet inspect <folder>       # levels, RMS over time, dropouts, channel drift
 meet check                  # is the installation itself healthy (14 checks)
 meet audit [--fix]          # ghost processes, leftovers, stale state
+meet repair-mic --scan      # microphone stored as float-as-16-bit ("512 kb/s")
 ```
 
 `events.jsonl` is the first stop. It records the device snapshot before, during
@@ -157,6 +158,8 @@ Two file-level habits worth keeping:
 - **A file's mtime is not when the recording ended.** The authoritative source is
   the last `time=` line in `sys.ffmpeg.log`. Assuming otherwise once produced a
   wrong answer that had to be corrected.
+- **"Still alive after SIGKILL" in a guard log meant a zombie, not a ghost.**
+  `_alive()` reaps our own children now; if that line comes back, it is real.
 - **ffmpeg progress lines are `\r`-separated**, so a half-megabyte
   `sys.ffmpeg.log` is normal. Split with `tr '\r' '\n'` before counting.
 

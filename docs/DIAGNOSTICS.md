@@ -80,7 +80,27 @@ Trimming cuts audio and transcript together, re-derives the metadata from the
 remaining rows, and marks any existing report as superseded so it gets
 regenerated.
 
-## 5. If the installation itself is the problem
+## 5. A microphone channel that is twice as long and sounds like noise
+
+Some recordings wrote the microphone at 512 kb/s instead of 256: the file looks
+twice as long as the meeting, the transcript has no microphone lines at all, and
+`process.log` says the channel has energy but VAD found no speech. In four of
+the six known cases the device had sent 32-bit float samples that ffmpeg stored
+as 16-bit — the audio is all there.
+
+```bash
+meet repair-mic --scan              # list candidates in every meeting, change nothing
+meet repair-mic <folder> --dry-run  # measure one
+meet repair-mic <folder>            # repair it, then: meet transcribe <folder>
+```
+
+It refuses unless three things hold: the byte rate is twice the declared one,
+the data is noise when read as 16-bit, and it is speech when read as float.
+The original is kept as `mic.f32-as-s16.wav` (renamed, never deleted), and
+`mic.repair.json` records what was done. Since the start-time rate check exists
+this should not recur; the tool is for recordings made before it.
+
+## 6. If the installation itself is the problem
 
 `meet check` runs 14 checks: the project root, the tools on `PATH`, BlackHole,
 the heavy dependencies, the CoreAudio flag, the Multi-Output devices, microphone
