@@ -97,8 +97,8 @@ def main() -> int:
     present: dict[str, bool] = {"Acme Headset BT100": True,
                                 "MacBook Pro Microphone": True}
     stopped: list[str] = []
-    real_exists, real_stop = R.audiodev.input_exists, R._guard_stop
-    R.audiodev.input_exists = lambda n: present.get(n, False)
+    real_exists, real_stop = R.audiodev.input_present, R._guard_stop
+    R.audiodev.input_present = lambda n: present.get(n, False)
     R._guard_stop = lambda cfg, st, stamp, log, title, body, subtitle: (
         stopped.append(log) or True)
     try:
@@ -121,6 +121,17 @@ def main() -> int:
                     R._check_mic_gone(cfg, st, "t"), True)
         ok &= check("gerekçe loglandı", "koptu" in (stopped[0] if stopped else ""), True)
 
+        # CİHAZ LİSTESİ OKUNAMAZSA KARAR VERME. SwitchAudioSource'a zaman aşımı
+        # eklendi (menü çubuğunu dondurmasın diye); zaman aşımına uğrayan sorguyu
+        # "cihaz yok" saymak sağlam bir kaydı kesmek olurdu.
+        R._MIC_GONE.update(watch=None, seen=False, since=None)
+        R.audiodev.input_present = lambda n: None
+        ok &= check("cihaz listesi okunamıyorsa durdurma yok",
+                    R._check_mic_gone(cfg, st, "t"), False)
+        ok &= check("okunamayan tur sayaç da başlatmıyor",
+                    R._MIC_GONE["since"], None)
+        R.audiodev.input_present = lambda n: present.get(n, False)
+
         # ayar kapalıysa hiç karışmamalı
         R._MIC_GONE.update(watch=None, seen=False, since=None)
         off = {"guard": {"stop_on_mic_gone": False}, "audio": cfg["audio"]}
@@ -133,7 +144,7 @@ def main() -> int:
         ok &= check("dahili mikrofonla kayıt etkilenmiyor",
                     R._check_mic_gone(cfg, st2, "t"), False)
     finally:
-        R.audiodev.input_exists, R._guard_stop = real_exists, real_stop
+        R.audiodev.input_present, R._guard_stop = real_exists, real_stop
         R._MIC_GONE.update(watch=None, seen=False, since=None)
 
     print("\n`meet start` argümanları (başlık ve --for karışmamalı):")

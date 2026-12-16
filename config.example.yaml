@@ -197,6 +197,12 @@ guard:
   # room (-50).
   recover_mic: true
   mic_dead_db: -80
+
+  # Mikrofon dosyası saniyede DOĞRU kadar mı büyüyor. Seviye kontrolü bunu
+  # göremez: 2026-12-11'de bir cihaz 40 dakika boyunca iki kat hızlı, -8 dBFS
+  # seviyesinde gürültü yazdı; hem sessizlik nöbetçisi hem seviye kontrolü
+  # "sağlıklı" dedi ve toplantının mikrofon kanalı tamamen kayboldu.
+  watch_mic_rate: true
   mic_dead_strikes: 3     # 3 × poll_s = 12 s dead before the stream is rebuilt
 
   # The brake must be a RATE, not a total. With a fixed total of 15, a 68-minute

@@ -12,6 +12,7 @@ import datetime as dt
 import os
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import rumps
@@ -135,6 +136,8 @@ class MeetingApp(rumps.App):
         self._update_info: dict | None = None
         self._update_check_background()
         self._watcher: threading.Thread | None = None
+        self._dev: dict | None = None
+        self._start_dev_poller()
         self.i_auto.state = 1 if audiowatch.autostart_on(self.cfg) else 0
         if self.i_auto.state:
             self._start_watcher()
@@ -142,8 +145,56 @@ class MeetingApp(rumps.App):
     # ------------------------------------------------------------------
     # durum döngüsü
     # ------------------------------------------------------------------
+    # ------------------------------------------------------------------
+    # cihaz bilgisi: ANA İŞ PARÇACIĞINDAN SORULMAZ
+    # ------------------------------------------------------------------
+    # `audiodev.*` çağrıları SwitchAudioSource'u çalıştırıyor (ölçüldü: her biri
+    # ~70 ms) ve o da CoreAudio'ya soruyor. Bunlar `tick()` içinde, yani rumps'ın
+    # ANA iş parçacığında, iki saniyede bir çağrılıyordu. CoreAudio bir kez
+    # takılırsa menü çubuğu tamamen donar — ve donmuş bir menü, DURDURULAMAYAN
+    # bir kayıt demektir. Kullanıcı 2026-12-11'de bunu yaşadı: "durdurmaya
+    # çalıştım, bir süre emirlerimi dikkate almadı". O akşam ne ikinci bir
+    # stop.log bloğu ne de bir duraklatma dosyası oluştu, yani menüden verilen
+    # komutların HİÇBİRİ çalışmadı; kaydı sonunda arka plandaki izleyici iş
+    # parçacığı durdurdu (o ana iş parçacığına bağlı değil).
+    #
+    # Artık cihaz bilgisi arka planda toplanıyor, tick yalnızca son değeri OKUR.
+    def _start_dev_poller(self) -> None:
+        def work() -> None:
+            while True:
+                try:
+                    prio = self.cfg["audio"].get("mic_priority") or []
+                    self._dev = {
+                        "out": audiodev.current_output(),
+                        "mic": next((p for p in prio if audiodev.input_exists(p)), None),
+                        "t": time.time(),
+                    }
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(3)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _dev_label(self, key: str, prefix: str, missing: str) -> str:
+        d = getattr(self, "_dev", None)
+        if not d:
+            return f"{prefix}: …"
+        stale = "  (eski bilgi)" if time.time() - d["t"] > 20 else ""
+        return f"{prefix}: {d[key] or missing}{stale}"
+
     @rumps.timer(2)
     def tick(self, _) -> None:
+        t0 = time.time()
+        try:
+            self._tick_body()
+        finally:
+            # NÖBETÇİ: tick uzun sürerse menü o kadar süre cevap vermiyor demektir.
+            # Bir donma yaşandığında elde hiçbir kanıt olmadığı için eklendi.
+            dt_s = time.time() - t0
+            if dt_s > 1.0:
+                print(f"[{dt.datetime.now():%H:%M:%S}] ⚠ menü döngüsü {dt_s:.1f} sn "
+                      f"sürdü — bu süre boyunca menü cevap vermiyordu", flush=True)
+
+    def _tick_body(self) -> None:
         self._drain_alerts()
         self._spin = (getattr(self, "_spin", 0) + 1) % len(SPIN)
 
@@ -226,20 +277,12 @@ class MeetingApp(rumps.App):
         else:
             self.i_toggle.title = "Kaydı Başlat"
             self.i_mic.set_callback(self.miccheck)
-            try:
-                prio = self.cfg["audio"].get("mic_priority") or []
-                avail = next((p for p in prio if audiodev.input_exists(p)), None)
-                self.i_stat_mic.title = f"Mikrofon: {avail or 'BULUNAMADI'}"
-            except Exception:  # noqa: BLE001
-                self.i_stat_mic.title = "Mikrofon: ?"
+            self.i_stat_mic.title = self._dev_label("mic", "Mikrofon", "BULUNAMADI")
         if (snz := R.snooze_info()):
             self.i_stat_out.title = (f"⏸ Otomatik kayıt duraklatıldı — "
                                      f"{snz['left'] / 60:.0f} dk kaldı")
         else:
-            try:
-                self.i_stat_out.title = f"Çıkış: {audiodev.current_output() or '?'}"
-            except Exception:  # noqa: BLE001
-                self.i_stat_out.title = "Çıkış: ?"
+            self.i_stat_out.title = self._dev_label("out", "Çıkış", "?")
         self._refresh_actions_item()
         self._refresh_process_item()
 
@@ -300,7 +343,7 @@ class MeetingApp(rumps.App):
     # ------------------------------------------------------------------
     def toggle(self, _) -> None:
         if read_state():
-            self._run(["stop"], "Kayıt durduruldu")
+            self._run(["stop", "menu"], "Kayıt durduruldu")
         else:
             self._run(["start"], "Kayıt başladı")
 

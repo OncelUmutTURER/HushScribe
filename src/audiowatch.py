@@ -411,7 +411,8 @@ def watch_loop(cfg: dict, meet: Path, should_run=None) -> None:
                 if started_at and now - started_at > max_len:
                     print(f"[{time.strftime('%H:%M:%S')}] kayıt {max_len/3600:.0f} "
                           f"saati aştı — güvenlik için durduruluyor", flush=True)
-                    subprocess.run([str(meet), "stop"], capture_output=True, text=True)
+                    subprocess.run([str(meet), "stop", "izleyici-ust-sinir"],
+                                   capture_output=True, text=True)
                     notify("Kayıt otomatik durduruldu",
                            f"{max_len/3600:.0f} saatlik üst sınıra ulaşıldı.",
                            level="info")
@@ -445,7 +446,8 @@ def watch_loop(cfg: dict, meet: Path, should_run=None) -> None:
                             continue
                         print(f"[{time.strftime('%H:%M:%S')}] çıkış {off_s:.0f} sn boşta "
                               f"— kayıt durduruluyor ({dur:.0f} sn)", flush=True)
-                        subprocess.run([str(meet), "stop"], capture_output=True, text=True)
+                        subprocess.run([str(meet), "stop", "izleyici-cikis-bosta"],
+                                       capture_output=True, text=True)
                         if dur < min_len:
                             print(f"  ⚠ kayıt {dur:.0f} sn (< {min_len:.0f} sn) — "
                                   f"yanlış tetikleme olabilir", flush=True)

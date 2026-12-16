@@ -11,29 +11,59 @@ import subprocess
 
 SWITCH = shutil.which("SwitchAudioSource") or "/opt/homebrew/bin/SwitchAudioSource"
 
+# HER ÇAĞRIDA ZAMAN AŞIMI. SwitchAudioSource CoreAudio'ya soruyor; CoreAudio
+# takılırsa süresiz bekler. Bu fonksiyonlar menü çubuğunun ana iş parçacığından
+# da çağrılıyordu ve orada süresiz bekleyen tek bir çağrı MENÜYÜ TAMAMEN
+# DONDURUR — yani kullanıcı kaydı durduramaz. 2026-12-11'de kullanıcı tam olarak
+# bunu yaşadı: menüden durdurma ve duraklatma denemelerinin HİÇBİRİ diske iz
+# bırakmadı (ne stop.log'a ikinci blok, ne duraklatma dosyası), kaydı sonunda
+# arka plan izleyici iş parçacığı durdurdu. Ana iş parçacığının asılı kaldığına
+# dair kanıt bu; kesin tetikleyici kaydedilmediği için KANITLANMADI.
+TIMEOUT = 4.0
+
+
+def _run(args: list[str]) -> str | None:
+    """SwitchAudioSource çağrısı; takılırsa None döner, ASLA süresiz beklemez."""
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, timeout=TIMEOUT)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    return r.stdout if r.returncode == 0 else None
+
 
 def available() -> bool:
     return shutil.which(SWITCH) is not None or SWITCH.startswith("/opt")
 
 
 def current_output() -> str | None:
-    r = subprocess.run([SWITCH, "-c", "-t", "output"], capture_output=True, text=True)
-    return r.stdout.strip() or None if r.returncode == 0 else None
+    out = _run([SWITCH, "-c", "-t", "output"])
+    return (out.strip() or None) if out is not None else None
 
 
 def list_outputs() -> list[str]:
-    r = subprocess.run([SWITCH, "-a", "-t", "output"], capture_output=True, text=True)
-    return [l.strip() for l in r.stdout.splitlines() if l.strip()] if r.returncode == 0 else []
+    out = _run([SWITCH, "-a", "-t", "output"])
+    return [l.strip() for l in out.splitlines() if l.strip()] if out else []
 
 
 def set_output(name: str) -> bool:
-    r = subprocess.run([SWITCH, "-s", name, "-t", "output"], capture_output=True, text=True)
-    return r.returncode == 0
+    return _run([SWITCH, "-s", name, "-t", "output"]) is not None
 
 
 def input_exists(name: str) -> bool:
-    r = subprocess.run([SWITCH, "-a", "-t", "input"], capture_output=True, text=True)
-    return any(name.lower() == l.strip().lower() for l in r.stdout.splitlines())
+    return input_present(name) is True
+
+
+def input_present(name: str) -> bool | None:
+    """True/False, ya da cihaz listesi OKUNAMADIYSA None.
+
+    Üçüncü durum şart: `_check_mic_gone` "cihaz kayboldu" diye kaydı
+    durduruyor. Zaman aşımına uğramış bir sorguyu "cihaz yok" saymak, CoreAudio
+    bir süre yanıt vermediğinde sağlam bir kaydı kesmek demektir.
+    """
+    out = _run([SWITCH, "-a", "-t", "input"])
+    if out is None:
+        return None
+    return any(name.lower() == l.strip().lower() for l in out.splitlines())
 
 
 def managed_outputs(cfg: dict) -> set[str]:

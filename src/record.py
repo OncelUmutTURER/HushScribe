@@ -205,6 +205,27 @@ def _pick_mic(cfg: dict) -> tuple[str, int]:
     raise AssertionError
 
 
+def _mic_candidates(cfg: dict) -> list[tuple[str, int]]:
+    """Öncelik listesindeki BAĞLI mikrofonların hepsi, sırayla.
+
+    `_pick_mic` yalnızca birincisini veriyor. Bir cihaz bozuk veri gönderdiğinde
+    (bkz. `measure_stream_rate`) ikincisine geçebilmek için tam liste gerekiyor.
+    """
+    a = cfg["audio"]
+    prio = a.get("mic_priority") or [a.get("mic_device")]
+    devs = list_audio_devices()
+    out: list[tuple[str, int]] = []
+    for want in prio:
+        if not want:
+            continue
+        for idx, real in devs:
+            if (want.lower() == real.lower() or want.lower() in real.lower()) \
+                    and (real, idx) not in out:
+                out.append((real, idx))
+                break
+    return out
+
+
 def _mic_rank(cfg: dict, name: str) -> int:
     prio = cfg["audio"].get("mic_priority") or [cfg["audio"].get("mic_device")]
     for i, p in enumerate(prio):
@@ -268,6 +289,73 @@ def _sys_cmd(cfg: dict, idx: int, out: Path) -> list[str]:
     return _capture_cmd(cfg, idx, out)
 
 
+def expected_bytes_per_s(cfg: dict) -> int:
+    """Kayıt biçiminin saniyede kaç bayt yazması gerektiği (mono, 16 bit)."""
+    return int(cfg["audio"]["work_sample_rate"]) * 2
+
+
+def rate_verdict(measured: float, expected: float, tol: float = 0.15) -> str:
+    """'tamam' · 'hizli' · 'yavas'. Oran toleransın dışındaysa akış bozuktur."""
+    if expected <= 0 or measured <= 0:
+        return "yavas"
+    r = measured / expected
+    if r > 1 + tol:
+        return "hizli"
+    if r < 1 - tol:
+        return "yavas"
+    return "tamam"
+
+
+_PROG_RE = re.compile(r"size=\s*(\d+)KiB\s+time=(\d+):(\d\d):(\d\d\.\d+)")
+
+
+def _progress_points(log: Path) -> list[tuple[float, float]]:
+    """ffmpeg ilerleme satırlarından (yazılan bayt, geçen duvar saniyesi).
+
+    DOSYA BOYUTUNA BAKMAK İŞE YARAMIYOR — ölçüldü: ffmpeg wav çıktısını
+    tamponluyor, `stat` altı saniye boyunca 0 gösterdi. Oysa ffmpeg kendi
+    ilerleme satırında hem yazdığı baytı hem geçen süreyi zaten yazıyor
+    (`-use_wallclock_as_timestamps` sayesinde `time=` gerçek geçen süre).
+    Bozuk kaydın imzası da tam burada görünüyordu: `bitrate= 512.0kbits/s`.
+    Satırlar `\\r` ile aynı satıra yazıldığı için ayırmak gerekiyor.
+    """
+    try:
+        txt = log.read_bytes().decode("utf-8", "replace").replace("\r", "\n")
+    except OSError:
+        return []
+    return [(int(m.group(1)) * 1024,
+             int(m.group(2)) * 3600 + int(m.group(3)) * 60 + float(m.group(4)))
+            for m in _PROG_RE.finditer(txt)]
+
+
+def measure_stream_rate(log: Path, min_span: float = 2.0,
+                        timeout: float = 15.0) -> float:
+    """Akışın saniyede kaç bayt ürettiğini ffmpeg'in KENDİ sayacından ölçer.
+
+    NEDEN VAR (2026-12-11-1830-auto): mikrofon ffmpeg'i 40 dakika boyunca
+    saniyede **512 kbit** yazdı, oysa 16 kHz mono 16 bit için beklenen 256 kbit.
+    ffmpeg girdiyi "16000 Hz, mono" diye bildirdi ama cihazdan örnek başına iki
+    kat bayt geldi ve bunları olduğu gibi dosyaya kopyaladı. Sonuç: dosya
+    4800 sn göründü (gerçek süre 2404 sn) ve içerik konuşma DEĞİL, lag1
+    korelasyonu ~0 olan beyaz gürültüydü (aynı toplantının sağlam sys.wav'ında
+    bu değer 0.98). VAD 40 dakikada tek konuşma penceresi bulamadı; mikrofon
+    kanalı tamamen kayboldu ve KURTARILAMADI — s16 mono, s16 stereo, s32 ve
+    f32, dört yorum da denendi, hiçbiri konuşma vermedi.
+
+    Kök sebep bilinmiyor (ffmpeg logu cihazın adını bile yazmıyor), ama İMZASI
+    ilk ilerleme satırında, kaydın ilk saniyesinde duruyordu. Ölçülmesi bedava
+    olan bu sayıya bakılmadığı için bir toplantının mikrofon kanalı kayboldu.
+    """
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        pts = _progress_points(log)
+        if len(pts) >= 2 and pts[-1][1] - pts[0][1] >= min_span:
+            (b0, t_0), (b1, t_1) = pts[0], pts[-1]
+            return (b1 - b0) / (t_1 - t_0)
+        time.sleep(0.4)
+    return 0.0
+
+
 def _wait_for_data(proc: subprocess.Popen, target: Path, log: Path, label: str,
                    timeout: float = 45) -> None:
     warned = False
@@ -307,6 +395,66 @@ def _caller() -> str:
         return f"pid {ppid}: {r.stdout.strip()[:120] or '?'}"
     except Exception:  # noqa: BLE001
         return "bilinmiyor"
+
+
+def _slog(session: Path, text: str) -> None:
+    """start.log'a ekle. Kaydın NASIL kurulduğu buraya yazılır.
+
+    2026-12-11'de mikrofon kanalı bozuk çıktı ve hangi cihazın hangi indeksle
+    açıldığı HİÇBİR YERDE yazmıyordu: start.log iki satırdı, ffmpeg logu ise
+    yalnızca `-i :5` yazıyor, cihaz adını yazmıyor. Cihaz indeksleri bir cihaz
+    takılıp çıktıkça kaydığı için `:5`'in o akşam ne olduğu geri getirilemedi.
+    """
+    try:
+        with open(session / "start.log", "a", encoding="utf-8") as f:
+            f.write(text.rstrip() + "\n")
+    except OSError:
+        pass
+
+
+def _open_mic_checked(cfg: dict, session: Path, out: Path, log: Path,
+                      candidates: list[tuple[str, int]]) -> tuple[subprocess.Popen, str, int]:
+    """Mikrofon akışını açar ve VERİ HIZINI DOĞRULAR; bozuksa başka cihaz dener.
+
+    Her deneme start.log'a yazılır. Hiçbiri doğrulanamazsa son deneme kullanılır
+    (bozuk bir mikrofon kanalı, hiç kayıt olmamasından iyidir) ama kullanıcıya
+    bildirim gider — 2026-12-11'de bu bildirim olmadığı için sorun ancak ertesi
+    gün, transkript boş çıkınca fark edildi.
+    """
+    exp = expected_bytes_per_s(cfg)
+    attempts: list[tuple[str, int]] = []
+    for name, idx in candidates or [_pick_mic(cfg)]:
+        attempts += [(name, idx), (name, idx)]      # aynı cihaza iki şans
+    attempts = attempts[:4]
+
+    last: tuple[subprocess.Popen, str, int] | None = None
+    for n, (name, idx) in enumerate(attempts, 1):
+        proc = _spawn(_mic_cmd(cfg, idx, out), log)
+        _wait_for_data(proc, out, log, "mikrofon kanalı")
+        rate = measure_stream_rate(log)
+        verdict = rate_verdict(rate, exp)
+        line = (f"mikrofon denemesi {n}: [{idx}] {name} — "
+                f"{rate/1000:.1f} kB/sn (beklenen {exp/1000:.1f}) → {verdict}")
+        print("  " + line)
+        _slog(session, line)
+        if verdict == "tamam":
+            return proc, name, idx
+        last = (proc, name, idx)
+        if n < len(attempts):
+            _stop_pid(proc.pid, wait=3.0)
+            with contextlib.suppress(OSError):
+                out.unlink()
+            time.sleep(1.0)
+
+    proc, name, idx = last                    # type: ignore[misc]
+    _slog(session, "⚠ hiçbir mikrofon denemesi doğru hızda veri vermedi — "
+                   "kanal kullanılamaz olabilir")
+    notify("⚠ Mikrofon kanalı şüpheli",
+           "Cihaz beklenenden farklı hızda veri gönderiyor; bu kanal boş ya da "
+           "gürültü çıkabilir. Kayıt sürüyor, karşı taraf kaydediliyor.",
+           subtitle=f"{name} — ayrıntı: {session.name}/start.log",
+           level="error", open_path=session)
+    return proc, name, idx
 
 
 def cmd_start(title: str | None = None, limit_min: float | None = None) -> None:
@@ -384,21 +532,30 @@ def cmd_start(title: str | None = None, limit_min: float | None = None) -> None:
                   f"     karşı tarafın sesi HİÇ kaydedilmez.")
 
     # --- cihazlar -----------------------------------------------------------
-    mic_name, mic_idx = _pick_mic(cfg)
+    cands = _mic_candidates(cfg)
+    if not cands:
+        _pick_mic(cfg)                      # yoksa açıklayıcı hatayla ölür
     sys_idx = find_device(a["sys_device"])
-    rank = _mic_rank(cfg, mic_name)
-    note = "" if rank == 0 else f"  (öncelikli cihaz bağlı değil, {rank+1}. tercih)"
-    print(f"  mikrofon: [{mic_idx}] {mic_name}{note}")
     print(f"  sistem  : [{sys_idx}] {a['sys_device']}")
+    _slog(session, "aday mikrofonlar: "
+          + " > ".join(f"[{i}] {n}" for n, i in cands)
+          + f"\nsistem kanalı: [{sys_idx}] {a['sys_device']}")
 
     # --- kayıt --------------------------------------------------------------
     sys_log = session / "sys.ffmpeg.log"
     p1_log = session / "mic.part01.log"
     sys_proc = _spawn(_sys_cmd(cfg, sys_idx, session / "sys.wav"), sys_log)
-    mic_proc = _spawn(_mic_cmd(cfg, mic_idx, session / "mic.part01.wav"), p1_log)
-
     _wait_for_data(sys_proc, session / "sys.wav", sys_log, "sistem kanalı")
-    _wait_for_data(mic_proc, session / "mic.part01.wav", p1_log, "mikrofon kanalı")
+    srate = measure_stream_rate(sys_log)
+    _slog(session, f"sistem kanalı hızı: {srate/1000:.1f} kB/sn "
+                   f"(beklenen {expected_bytes_per_s(cfg)/1000:.1f}) → "
+                   f"{rate_verdict(srate, expected_bytes_per_s(cfg))}")
+
+    mic_proc, mic_name, mic_idx = _open_mic_checked(
+        cfg, session, session / "mic.part01.wav", p1_log, cands)
+    rank = _mic_rank(cfg, mic_name)
+    note = "" if rank == 0 else f"  (öncelikli cihaz bağlı değil, {rank+1}. tercih)"
+    print(f"  mikrofon: [{mic_idx}] {mic_name}{note}")
 
     state = {
         "session_dir": str(session),
@@ -513,6 +670,9 @@ def cmd_guard() -> None:
         # 2) mikrofon dijital sessizliğe düştüyse akışı yeniden kur
         _recover_mic(cfg, st, session, stamp)
 
+        # 2b) mikrofon akışı DOĞRU HIZDA mı (seviyeye bakarak anlaşılmıyor)
+        _watch_mic_rate(cfg, st, session, stamp)
+
         # 3) loopback gerçekten ses alıyor mu
         _watch_silence(cfg, st, session, stamp)
 
@@ -581,7 +741,9 @@ def _check_mic_gone(cfg: dict, st: dict, stamp: str) -> bool:
         _MIC_GONE.update(watch=cur, seen=False, since=None)
         watch = cur
     try:
-        present = audiodev.input_exists(watch)
+        present = audiodev.input_present(watch)
+        if present is None:
+            return False      # cihaz listesi okunamadı — karar verme, bekle
     except Exception:  # noqa: BLE001  — cihaz listelenemiyorsa kaydı KESME
         return False
     seen, since, stop = mic_gone_decision(
@@ -632,7 +794,7 @@ def _guard_stop(cfg: dict, st: dict, stamp: str, log: str, title: str,
     print(f"[guard {stamp}] {log} — kayıt durduruluyor", flush=True)
     set_snooze(float(cfg.get("guard", {}).get("stop_cooldown_s", 300)), "guard")
     meet = ROOT / "bin" / "meet"
-    subprocess.Popen([str(meet), "stop"], stdin=subprocess.DEVNULL,
+    subprocess.Popen([str(meet), "stop", "guard"], stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True)
     notify(title, body, subtitle=subtitle, level="info")
@@ -705,7 +867,7 @@ def cmd_snooze(arg: str | None) -> None:
     stopped = False
     if read_state() is not None:
         try:
-            cmd_stop()
+            cmd_stop("snooze")
             stopped = True
         except SystemExit:
             pass
@@ -816,6 +978,59 @@ _SILENT_STREAK: dict[str, int] = {"sys": 0, "mic": 0}
 _WARNED: set[str] = set()
 _MIC_WAS_LIVE = {"v": False}
 _MIC_DEAD: dict = {"strikes": 0, "restarts": 0, "times": []}
+
+
+_MIC_RATE: dict = {"file": None, "size0": 0, "t0": 0.0, "warned": False}
+_RATE_MIN_SPAN = 45.0
+
+
+def _watch_mic_rate(cfg: dict, st: dict, session: Path, stamp: str) -> None:
+    """Mikrofon dosyası saniyede DOĞRU kadar mı büyüyor.
+
+    Yalnızca "çok hızlı" durumunu kovalar; "çok yavaş"ı zaten `_recover_mic`
+    seviyeden yakalıyor. Çok hızlı akışın seviyesi SAĞLIKLI görünür — 2026-12-11
+    kaydında 40 dakika boyunca -8 dBFS yazıyordu, yani sessizlik nöbetçisi de
+    seviye kontrolü de hiçbir şey görmedi; dosya iki kat hızlı büyüyordu ve
+    içerik gürültüydü. Bakılmayan tek sayı buydu.
+    """
+    if not cfg.get("guard", {}).get("watch_mic_rate", True):
+        return
+    wav = session / f"mic.part{st['mic']['part']:02d}.wav"
+    if not wav.exists():
+        return
+    now, size = time.time(), wav.stat().st_size
+
+    # PENCERE UZUN OLMALI. ffmpeg wav çıktısını tamponluyor; ölçüldü, dosya
+    # boyutu saniyelerce hiç değişmiyor sonra bir anda sıçrıyor. İki ardışık
+    # guard turunu (4 sn) karşılaştırmak bu yüzden hep yanlış sonuç verir.
+    # Parçanın başından beri biriken ortalamaya bakılıyor: tampon sıçramaları
+    # 45 saniyede önemsizleşiyor, bozuk akış ise ilk dakikada yakalanıyor.
+    if _MIC_RATE["file"] != wav.name:
+        _MIC_RATE.update(file=wav.name, size0=size, t0=now, warned=False)
+        return
+    span = now - _MIC_RATE["t0"]
+    if span < _RATE_MIN_SPAN or _MIC_RATE["warned"]:
+        return
+
+    exp = expected_bytes_per_s(cfg)
+    rate = (size - _MIC_RATE["size0"]) / span
+    if rate_verdict(rate, exp) != "hizli":
+        return
+    _MIC_RATE["warned"] = True       # bu parça için bir kez
+    print(f"[guard {stamp}] mikrofon akışı {rate/exp:.2f}x hızlı yazıyor "
+          f"({rate/1000:.1f} kB/sn) — cihaz beklenen biçimde veri vermiyor, "
+          f"kanal yeniden kuruluyor", flush=True)
+    if "mic_rate" not in _WARNED:
+        _WARNED.add("mic_rate")
+        notify("⚠ Mikrofon beklenen biçimde kaydetmiyor",
+               "Akış yeniden kuruluyor. Düzelmezse bu toplantının mikrofon "
+               "kanalı boş/gürültü çıkabilir.",
+               subtitle=f"{rate/exp:.1f}x hızlı veri", level="error")
+    try:
+        name, idx = _pick_mic(cfg)
+    except SystemExit:
+        return
+    _rotate_mic(cfg, st, session, name, idx)
 
 
 def _recover_mic(cfg: dict, st: dict, session: Path, stamp: str) -> None:
@@ -1072,8 +1287,14 @@ def _claim_stop(session: Path) -> int | None:
     return None
 
 
-def cmd_stop() -> None:
+def cmd_stop(reason: str | None = None) -> None:
     """Kaydı durdurur ve NE OLDUĞUNU toplantı klasörüne yazar.
+
+    `reason` ÇAĞIRAN TARAFI söyler ("menu", "izleyici", "guard", "snooze",
+    "limit", "elle"). `_caller()` buna yetmiyor: izleyici de, menüdeki düğme de,
+    duraklatma da aynı menü çubuğu süreci içinden çağırıyor, yani üçü de aynı
+    satırı yazıyor. 2026-12-11'de kullanıcı "menüden durduramadım, duraklat da
+    denedim" dedi ve loglardan hangi yolun gerçekten çalıştığı AYIRT EDİLEMEDİ.
 
     `stop.log` 2026-10-30'da eklendi. Sebep: iki toplantıda transkript hiç
     başlamamıştı ve NEDENİ ÖĞRENİLEMEDİ — çünkü bu fonksiyonun çıktısı hiçbir
@@ -1094,6 +1315,7 @@ def cmd_stop() -> None:
     try:
         with contextlib.redirect_stdout(tee), contextlib.redirect_stderr(tee):
             print(f"\n=== meet stop · {dt.datetime.now():%Y-%m-%d %H:%M:%S} ===")
+            print(f"istek: {reason or 'belirtilmedi'}")
             print(f"çağıran: {_caller()}")
             if (other := _claim_stop(session)) is not None:
                 print(f"  Bu toplantıyı başka bir durdurma zaten kapatıyor "
@@ -1465,7 +1687,8 @@ if __name__ == "__main__":
     if not args:
         die("kullanım: record.py {start|stop|status|devices|guard|lang|limit|snooze} [başlık]")
     {"start": lambda: _start_from_args(args),
-     "stop": cmd_stop, "status": cmd_status, "devices": cmd_devices,
+     "stop": lambda: cmd_stop(args[1] if len(args) > 1 else None),
+     "status": cmd_status, "devices": cmd_devices,
      "guard": cmd_guard,
      "lang": lambda: cmd_lang(args[1] if len(args) > 1 else None),
      "limit": lambda: cmd_limit(args[1] if len(args) > 1 else None),

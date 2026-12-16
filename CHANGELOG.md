@@ -18,6 +18,53 @@ default changed, the entry tells you what was measured.
 
 Nothing yet.
 
+## [1.0.5] — 2026-12-16
+
+### Added
+
+- **The capture rate is now checked, not assumed.** A 40-minute meeting lost its
+  microphone channel completely: ffmpeg reported the input as "16000 Hz, mono,
+  256 kb/s" and then wrote **512 kb/s** for the whole recording. The file looked
+  like 4800 seconds of audio where 2404 had elapsed, and the content was not
+  speech — lag-1 correlation ≈ 0 (white noise) against 0.98 on the same meeting's
+  healthy system channel. VAD found zero speech windows in forty minutes. Four
+  reinterpretations were tried (s16 mono, s16 stereo, s32, f32); none recovered
+  speech, so the channel was lost for good.
+
+  Nothing in the pipeline was looking at the one number that would have caught
+  it, and that number was present in ffmpeg's **first progress line, half a
+  second in**. Now: the rate is measured when each stream starts, a microphone
+  that does not produce the expected rate is retried and then tried on the next
+  device in the priority list, and the guard keeps checking throughout the
+  recording. Level checks cannot see this failure — the broken stream sat at
+  −8 dBFS and looked perfectly healthy to every existing check.
+
+  Measured while building this: reading the *file size* does not work. ffmpeg
+  buffers its WAV output, and `stat` returned 0 for six seconds on a live
+  capture. The rate is read from ffmpeg's own progress counter instead.
+
+### Fixed
+
+- **No blocking device query runs on the menu bar's main thread any more.** Every
+  `SwitchAudioSource` call (measured: ~70 ms each) had no timeout and ran inside
+  the two-second UI tick. If CoreAudio stalls, the menu freezes — and a frozen
+  menu means a recording that cannot be stopped. That is what the user hit on the
+  same meeting: the stop and pause he chose from the menu left no trace on disk at
+  all, and what eventually stopped the recording was the watcher thread, which does
+  not run on the UI thread. Device info is now collected in the background and the
+  tick only reads the last value; all device calls have a timeout; and a watchdog
+  logs any tick that takes over a second, because this time there was no evidence
+  to work from. The exact trigger remains unproven and no guess was recorded.
+- A device query that times out no longer counts as "the microphone is gone". It
+  would have let a stalled CoreAudio stop a healthy recording.
+- `stop.log` now records **which path asked** for the stop — menu, watcher, guard,
+  pause, limit. The caller line could not distinguish them: all of those run inside
+  the same menu bar process.
+- `start.log` now records the candidate microphones with their device indices and
+  the measured rate of both channels. Previously it was two lines, and ffmpeg's log
+  only writes `-i :5` — device indices shift as devices come and go, so which
+  device that was on the night in question could not be recovered.
+
 ## [1.0.4] — 2026-11-16
 
 ### Fixed

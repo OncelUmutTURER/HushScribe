@@ -486,6 +486,68 @@ The same week another meeting stopped at the diarization step because the model
 download failed mid-way (`Server disconnected without sending a response`), which
 `process.log` says plainly. Which file exists tells you how far it got.
 
+### A microphone can record a healthy-looking level and no speech at all
+
+A forty-minute meeting lost its microphone channel. ffmpeg announced the input as
+`pcm_s16le, 16000 Hz, mono, 256 kb/s` and then wrote **512 kb/s** — from the first
+progress line onward. Side by side with the same meeting's system channel:
+
+| | microphone (broken) | system (healthy) |
+|---|---|---|
+| bitrate | **512 kb/s** (expected 256) | 256 kb/s |
+| apparent duration | 4800 s (2404 s elapsed) | 2269 s |
+| mean level | **−8.4 dBFS** → "healthy" to every check | −23.8 dBFS |
+| lag-1 correlation | **≈ 0.00** (white noise) | **0.98** (speech) |
+| VAD speech windows | **0** | 77 |
+
+The channel could not be recovered. Four reinterpretations were tried — s16 mono,
+s16 stereo (both channels), s32, f32 at two alignments — and whisper hallucinated
+on every one of them. The byte pattern is not self-consistent either: in one region
+every other 16-bit word is exactly zero, in another both are populated, and values
+cluster on multiples of 8192. The data is not valid audio. **The root cause is
+unknown and no guess was recorded**: ffmpeg's log does not name the device, only
+`-i :5`, and avfoundation indices shift as devices come and go.
+
+The fix targets the signature rather than the cause, because the signature is
+unambiguous, free to measure, and was visible half a second into the recording.
+The rate is verified when a stream starts, a microphone that fails is retried and
+then tried on the next device in the priority list, and the guard keeps watching.
+Level checks are blind to this: the broken stream sat at −8 dBFS all evening.
+
+Three things learned building it:
+
+- **Do not measure the file size.** ffmpeg buffers its WAV output. On a live
+  capture, `stat` returned 0 for six seconds straight (twelve samples, half a
+  second apart, all zero). ffmpeg's own `size=`/`time=` progress counter is
+  correct from the first line; read that.
+- **The guard's window has to be long.** For the same reason, comparing two
+  consecutive four-second guard polls is noise. It compares against the start of
+  the current part instead, and waits at least 45 seconds.
+- **Chase only "too fast".** "Too slow" is already caught by the existing level
+  check; wiring both to the same response means two things reacting to one event.
+
+### A frozen menu is a recording that cannot be stopped
+
+On the same meeting, the user could not stop the recording from the menu bar: it
+ignored him for some minutes, and he eventually got it to stop by trying the pause
+item. The disk says something stronger — that evening there is **no second block in
+`stop.log` and no pause file was ever written**. None of the menu commands ran at
+all. What finally stopped the recording was the watcher, which lives on a background
+thread.
+
+The tick that refreshes the menu ran two device queries every two seconds, each one
+shelling out to `SwitchAudioSource` (measured at ~70 ms) **with no timeout**, on the
+UI thread. One stalled CoreAudio call is enough to hang the whole menu. This
+causality is **not proven** — nothing recorded that moment — but the shape of the
+evidence fits it, and the fix is right either way: device info is gathered on a
+background thread and the tick only reads the last value, every device call has a
+timeout, and any tick taking over a second now writes a line to the log, so the next
+report comes with evidence instead of inference.
+
+One consequence worth stating separately: a device query that times out must not be
+read as "the device is gone". The mic-gone rule stops recordings, so the query now
+has a third answer — unknown — and the rule simply waits for the next round.
+
 ### Code that swallows an exception must not assume the next attempt differs
 
 The "pick a meeting to transcribe" menu added above was greyed out and unclickable

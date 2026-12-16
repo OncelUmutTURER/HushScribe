@@ -123,8 +123,8 @@ def main() -> int:
         order: list[str] = []
         real_stop, real_set = R.cmd_stop, R.set_snooze
 
-        def fake_stop():
-            order.append("stop")
+        def fake_stop(reason=None):
+            order.append(f"stop:{reason}")
             state["rec"] = None
         R.cmd_stop = fake_stop
         R.set_snooze = lambda s, r="kullanıcı": (order.append("snooze"),
@@ -134,7 +134,9 @@ def main() -> int:
             R.cmd_snooze("15")
         finally:
             R.cmd_stop, R.set_snooze = real_stop, real_set
-        ok &= check("sıra: önce snooze, sonra stop", order, ["snooze", "stop"])
+        ok &= check("sıra: önce snooze, sonra stop", order, ["snooze", "stop:snooze"])
+        ok &= check("durdurmayı kimin istediği durdurmaya iletiliyor",
+                    order[-1].split(":")[1], "snooze")
         ok &= check("duraklatma gerçekten yazıldı", R.snooze_info() is not None, True)
 
         print("\n4) ELLE başlatma duraklatmayı iptal eder (çelişkili durum kalmaz):")
