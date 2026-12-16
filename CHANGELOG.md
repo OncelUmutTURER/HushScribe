@@ -18,6 +18,34 @@ default changed, the entry tells you what was measured.
 
 Nothing yet.
 
+## [1.1.2] — 2026-12-16
+
+### Fixed
+
+- **Nothing appears on screen while a recording is running.** The channel-drift
+  dialog added hours earlier popped up during a real meeting — while the user was
+  listening rather than speaking, and **sharing his screen with a customer**. Two
+  problems, both now fixed:
+
+  - It was a **false alarm**. When the user stops speaking, a Bluetooth headset
+    microphone drops to digital silence, the guard rotates the microphone to a new
+    part, and the new part's log starts counting from zero — so the "has this
+    channel advanced?" test could never be satisfied again and declared the
+    channel stalled. A rotation is a fresh start, not a drift. Silence is already
+    the level check's job.
+  - It was **visible to the wrong people**. Notification banners show up in a
+    screen share just as dialogs do, so neither is used any more while a recording
+    is active: the warning waits in the menu bar (a `⚠` beside the recording
+    time, and a menu entry with the action spelled out), and the question is only
+    asked once the recording has stopped. The question file is not consumed in the
+    meantime, so nothing is lost.
+
+  Verified live: with a recording in progress, a pending question stayed untouched
+  on disk for the whole wait — nothing was drawn on screen.
+
+- The post-transcription "trim the silent tail?" dialog now waits for any active
+  recording to finish, so it can't interrupt the next meeting.
+
 ## [1.1.1] — 2026-12-16
 
 ### Fixed

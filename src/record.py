@@ -1007,7 +1007,8 @@ _RATE_MIN_SPAN = 45.0
 # iki kanal birbirinden koptu mu
 # --------------------------------------------------------------------------
 ASK_NAME = ".ask.json"
-_DRIFT: dict = {"mic": None, "sys": None, "mic_t": 0.0, "sys_t": 0.0, "asked": False}
+_DRIFT: dict = {"mic": None, "sys": None, "mic_t": 0.0, "sys_t": 0.0,
+                "asked": False, "mic_log": None}
 
 
 def ask_user(session: Path, key: str, title: str, body: str, action: str,
@@ -1069,6 +1070,18 @@ def _watch_channel_drift(cfg: dict, st: dict, session: Path, stamp: str) -> None
     now = time.time()
     logs = {"mic": session / f"mic.part{st['mic']['part']:02d}.log",
             "sys": session / "sys.ffmpeg.log"}
+
+    # PARÇA DÖNÜNCE SAYAÇ SIFIRLANIR. Yeni parçanın logu sıfırdan sayar, yani
+    # `cur > _DRIFT["mic"]` koşulu bir daha hiç sağlanmaz ve kanal "durmuş"
+    # görünür. Gerçek bir toplantıda tam olarak bu oldu (2026-12-16): kullanıcı
+    # karşı tarafı dinlerken konuşmuyordu, kulaklık mikrofonu dijital sessizliğe
+    # düştü, guard parçayı döndürdü ve 150 saniye sonra ekrana "kanal durdu"
+    # penceresi çıktı — üstelik kullanıcı o sırada ekranını MÜŞTERİYLE
+    # PAYLAŞIYORDU. Sessizlik zaten `_recover_mic`'in işi; burada rotasyon bir
+    # sapma değil, yeni bir başlangıçtır.
+    if _DRIFT["mic_log"] != logs["mic"].name:
+        _DRIFT.update(mic_log=logs["mic"].name, mic=None, mic_t=now, asked=False)
+
     for ch, lg in logs.items():
         pts = _progress_points(lg)
         cur = pts[-1][1] if pts else None
@@ -1093,10 +1106,9 @@ def _watch_channel_drift(cfg: dict, st: dict, session: Path, stamp: str) -> None
           duran_idle_s=round(now - _DRIFT[stalled + "_t"]),
           mic_s=round(_DRIFT["mic"], 1), sys_s=round(_DRIFT["sys"], 1),
           fark_s=round(fark, 1))
-    notify("⚠ Bir ses kanalı durdu",
-           f"{adlar[stalled].capitalize()} kanalı yazmayı bıraktı, "
-           f"{adlar[live]} sürüyor. Menüden onay bekleniyor.",
-           subtitle=session.name, level="error")
+    # BİLDİRİM YOK. Bu kontrol yalnızca kayıt sürerken çalışır ve macOS
+    # bildirim bannerları ekran paylaşımında karşı tarafa da görünür. Uyarı
+    # menü çubuğunda duruyor; kullanıcı hazır olduğunda oradan cevaplıyor.
     ask_user(session, "kanal-sapmasi", "Bir ses kanalı durmuş",
              f"{adlar[stalled].capitalize()} kanalı "
              f"{now - _DRIFT[stalled + '_t']:.0f} saniyedir hiç veri yazmıyor, "
@@ -1147,10 +1159,13 @@ def _watch_mic_rate(cfg: dict, st: dict, session: Path, stamp: str) -> None:
           f"kanal yeniden kuruluyor", flush=True)
     if "mic_rate" not in _WARNED:
         _WARNED.add("mic_rate")
-        notify("⚠ Mikrofon beklenen biçimde kaydetmiyor",
-               "Akış yeniden kuruluyor. Düzelmezse bu toplantının mikrofon "
-               "kanalı boş/gürültü çıkabilir.",
-               subtitle=f"{rate/exp:.1f}x hızlı veri", level="error")
+        # BİLDİRİM YOK — kayıt sürüyor, bildirim bannerı ekran paylaşımında
+        # karşı tarafa da görünür. Uyarı menü çubuğunda bekler.
+        ask_user(session, "mikrofon-bicimi", "Mikrofon beklenen biçimde kaydetmiyor",
+                 f"Mikrofon akışı beklenenin {rate/exp:.1f} katı hızda veri "
+                 f"yazıyor; kanal yeniden kuruldu. Düzelmezse bu toplantının "
+                 f"mikrofon kanalı boş ya da gürültü çıkabilir.",
+                 action="info", oran=round(rate / exp, 2))
     try:
         name, idx = _pick_mic(cfg)
     except SystemExit:

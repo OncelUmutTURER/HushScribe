@@ -112,10 +112,18 @@ class MeetingApp(rumps.App):
                                        callback=self.check_update)
         self.i_stat_mic = rumps.MenuItem("")
         self.i_stat_out = rumps.MenuItem("")
+        # Kayıt SÜRERKEN ekrana hiçbir pencere ya da bildirim çıkmaz; uyarı
+        # yalnızca burada durur. Sebep kullanıcıdan: "ekranımı paylaştığım
+        # durumlarda bu uyarı müşteriye sıkıntı olabilir." Menü çubuğu
+        # başlığındaki ⚠ dışında dışarıya hiçbir şey sızmaz.
+        self.i_ask = rumps.MenuItem("Uyarı yok")
+        self._ask_sig: str = ""
+        self._ask_pending: list = []
 
         self.menu = [
             self.i_stat_mic, self.i_stat_out,
             None,
+            self.i_ask,
             self.i_toggle,
             self.i_lang,
             self.i_auto,
@@ -236,8 +244,11 @@ class MeetingApp(rumps.App):
                 rec_part += f" ⏱{int(left // 60) + (1 if left % 60 else 0)}dk"
         prog_part = f"{SPIN[self._spin]}{prog['pct']:.0f}%" if prog else ""
 
+        # Bekleyen uyarı varsa başlıkta tek bir ⚠. Ekran paylaşımında menü
+        # çubuğu görünse bile bu, müşteriye hiçbir şey anlatmaz.
+        warn = " ⚠" if self._ask_pending else ""
         if st or prog:
-            self.title = " ".join(x for x in (rec_part, prog_part) if x)
+            self.title = " ".join(x for x in (rec_part, prog_part) if x) + warn
         elif self.busy:
             self.title = SPIN[self._spin]
             return
@@ -245,9 +256,9 @@ class MeetingApp(rumps.App):
             # Duraklatma MENÜ ÇUBUĞUNDAN görünmeli. Kullanıcı kalıcı anahtarı
             # kapatmaktan "unuturum" diye çekindiği için süreli yaptık; görünmezse
             # aynı belirsizlik sürer.
-            self.title = f"⏸{snz['left'] / 60:.0f}"
+            self.title = f"⏸{snz['left'] / 60:.0f}" + warn
         else:
-            self.title = IDLE
+            self.title = IDLE + warn
 
         # Kayıt sürerken durdurma her zaman açık kalmalı — işleme sürüyor diye
         # kullanıcının kaydı durduramaması kabul edilemez.
@@ -546,32 +557,98 @@ class MeetingApp(rumps.App):
     def alert_main(self, title: str, message: str) -> None:
         self._alerts.append((title, message))
 
-    def _drain_asks(self) -> None:
-        """Guard'ın bıraktığı ONAY sorularını göster ve cevabı uygula.
-
-        Guard ayrı bir süreç, penceresi yok; macOS'ta modal YALNIZCA buradan
-        (ana iş parçacığından) açılabiliyor. Soru `<toplantı>/.ask.json`
-        dosyasında duruyor, biz soruyoruz, cevabı olay günlüğüne yazıyoruz.
-
-        **Onay olmadan hiçbir şey durdurulmaz ya da kırpılmaz.** Kullanıcının
-        şartı: "bunu tabii ki bana sorup yapmalı, yoksa önemli bir veriyi
-        kaydedemeyebiliriz."
-        """
+    def _pending_asks(self) -> list[tuple[Path, dict]]:
+        """Cevap bekleyen onay soruları — dosyayı SİLMEDEN okur."""
         root = meetings_dir(self.cfg)
         if not root.exists():
-            return
+            return []
+        out: list[tuple[Path, dict]] = []
         for d in sorted(root.iterdir(), reverse=True)[:40]:
             f = d / R.ASK_NAME
             if not f.is_file():
                 continue
             try:
-                q = json.loads(f.read_text(encoding="utf-8"))
-                f.unlink()
+                out.append((d, json.loads(f.read_text(encoding="utf-8"))))
             except (OSError, ValueError):
                 with contextlib.suppress(OSError):
                     f.unlink()
-                continue
-            evet = "Kaydı Durdur" if q.get("action") == "stop" else "Evet, Kırp"
+        return out
+
+    def _clear_ask(self, d: Path) -> None:
+        with contextlib.suppress(OSError):
+            (d / R.ASK_NAME).unlink()
+
+    def _answer(self, d: Path, q: dict, onay: bool, kaynak: str) -> None:
+        E.log(d, "onay.cevap", key=q.get("key"), action=q.get("action"),
+              onay=onay, kaynak=kaynak)
+        if not onay:
+            return
+        if q.get("action") == "stop":
+            self._run(["stop", q.get("reason", "kullanici-onayi")], "Kayıt durduruldu")
+        elif q.get("action") == "info":
+            pass                      # yalnızca bilgi: okundu, iş yok
+        elif q.get("action") == "trim":
+            self._run_async([MEET, "trim", str(d), "--to", q["to"]], "Kuyruk kırpıldı")
+
+    def answer_from_menu(self, sender) -> None:
+        """Menüdeki uyarı satırına tıklandı: ne yapılacağı başlıkta yazıyor."""
+        for d, q in self._ask_pending:
+            self._clear_ask(d)
+            self._answer(d, q, True, "menu-uyari")
+            return
+
+    def dismiss_ask(self, _) -> None:
+        for d, q in self._ask_pending:
+            self._clear_ask(d)
+            self._answer(d, q, False, "menu-yoksay")
+        self._ask_sig = ""
+
+    def _refresh_ask_item(self) -> None:
+        """Bekleyen soruyu MENÜDE göster. Ekrana hiçbir şey çıkarmaz."""
+        pend = self._ask_pending
+        sig = "|".join(f"{d.name}:{q.get('key')}" for d, q in pend)
+        if sig == self._ask_sig:
+            return
+        self._ask_sig = sig
+        try:
+            self.i_ask.clear()
+        except AttributeError:
+            pass
+        if not pend:
+            self.i_ask.title = "Uyarı yok"
+            self.i_ask.add(rumps.MenuItem("Bekleyen bir şey yok"))
+            return
+        d, q = pend[0]
+        evet = {"stop": "Kaydı Durdur", "trim": "Kuyruğu Kırp"}.get(
+            q.get("action"), "Anladım")
+        self.i_ask.title = f"⚠ {q.get('title', 'Onay bekleniyor')}"
+        self.i_ask.add(rumps.MenuItem(d.name))
+        self.i_ask.add(rumps.separator)
+        self.i_ask.add(rumps.MenuItem(evet, callback=self.answer_from_menu))
+        self.i_ask.add(rumps.MenuItem("Yoksay", callback=self.dismiss_ask))
+
+    def _drain_asks(self) -> None:
+        """Onay sorularını göster ve cevabı uygula.
+
+        KAYIT SÜRERKEN HİÇBİR PENCERE AÇILMAZ. Kullanıcı 2026-12-16'da bildirdi:
+        *"toplantıdayken, konuşmayıp karşı tarafı dinlediğim durumlarda bu
+        pop-up çıkabiliyor… ekranımı paylaştığım durumlarda bu uyarı müşteriye
+        sıkıntı olabilir."* Bildirim bannerları da ekran paylaşımında görünür,
+        o yüzden onlar da yok: kayıt sürerken uyarı yalnızca menüde durur
+        (başlıkta ⏺ yanında ⚠). Soru dosyası silinmez, kayıt bitince sorulur.
+
+        Guard ayrı bir süreç ve penceresi yok; macOS'ta modal YALNIZCA buradan
+        (ana iş parçacığından) açılabiliyor. **Onay olmadan hiçbir şey
+        durdurulmaz ya da kırpılmaz.**
+        """
+        self._ask_pending = self._pending_asks()
+        self._refresh_ask_item()
+        if not self._ask_pending or read_state() is not None:
+            return            # kayıt sürüyor: ekrana hiçbir şey çıkarma
+        for d, q in self._ask_pending:
+            self._clear_ask(d)
+            evet = {"stop": "Kaydı Durdur", "trim": "Evet, Kırp"}.get(
+                q.get("action"), "Tamam")
             try:
                 resp = rumps.alert(title=q.get("title", "Onay"),
                                    message=q.get("body", ""),
@@ -581,17 +658,9 @@ class MeetingApp(rumps.App):
                 print(f"[menubar] onay penceresi açılamadı: {exc}", flush=True)
                 notify(q.get("title", "Onay"), str(q.get("body"))[:180], level="warn")
                 continue
-            onay = bool(resp)
-            E.log(d, "onay.cevap", key=q.get("key"), action=q.get("action"),
-                  onay=onay, kaynak="menu")
-            if not onay:
-                continue
-            if q.get("action") == "stop":
-                self._run(["stop", q.get("reason", "kullanici-onayi")],
-                          "Kayıt durduruldu")
-            elif q.get("action") == "trim":
-                self._run_async([MEET, "trim", str(d), "--to", q["to"]],
-                                "Kuyruk kırpıldı")
+            self._answer(d, q, bool(resp), "menu-modal")
+        self._ask_pending = []
+        self._ask_sig = ""
 
     def _drain_alerts(self) -> None:
         while self._alerts:

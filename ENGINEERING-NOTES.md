@@ -526,6 +526,32 @@ Three things learned building it:
 - **Chase only "too fast".** "Too slow" is already caught by the existing level
   check; wiring both to the same response means two things reacting to one event.
 
+### A dialog is not the only thing a customer can see
+
+The channel-stall dialog went into a real meeting hours after it was written, and
+it fired while the user was listening rather than speaking — with his screen
+shared to a customer. Two separate lessons:
+
+**The detector was wrong.** When you stop speaking, a Bluetooth headset
+microphone drops to digital silence, the guard rotates the microphone onto a new
+part, and the new part's progress log starts at zero. The "has this channel moved
+forward?" test compares against the highest value seen, so it could never be
+satisfied again, and 150 seconds later the channel looked stalled. A rotation is a
+fresh start; silence is already the level check's job. The baseline now resets
+when the part changes — the same rule the data-rate check already had, which is
+the tell that it should have been obvious.
+
+**Notifications are as public as dialogs.** The obvious fix is to keep the
+warning but drop the modal. That's wrong: macOS notification banners appear in a
+screen share too. While a recording is running, neither is used. The warning waits
+in the menu bar — a `⚠` next to the elapsed time, and a menu entry naming the
+action — and the question is asked only after the recording stops. The question
+file stays on disk in the meantime, so nothing is lost by waiting.
+
+Worth stating plainly, because it generalises: **during a recording, the screen
+belongs to the meeting.** Anything the tool wants to say goes in the menu bar,
+which the user looks at when they choose to.
+
 ### Three bugs in a row, caught live
 
 The first failure in this project observed while it was still happening, rather

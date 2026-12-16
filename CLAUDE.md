@@ -43,22 +43,26 @@ needs diarization and is always labelled correctly.
    Stopping a recording, trimming audio, deleting parts: all of these go through
    a confirmation (`record.ask_user` → the menu bar asks). Losing a meeting is
    worse than recording too much.
-4. **Nothing blocking on the UI thread.** `rumps` runs the menu on the main
+4. **During a recording, the screen belongs to the meeting.** No dialogs, no
+   notification banners — both are visible in a screen share, and this was
+   reported from a live customer call. Warnings wait in the menu bar and the
+   question is asked once the recording stops.
+5. **Nothing blocking on the UI thread.** `rumps` runs the menu on the main
    thread; one stalled subprocess there freezes the menu, and a frozen menu is a
    recording that cannot be stopped. Device queries run in the background with
    timeouts.
-5. **A wrong map is worse than no map.** Where a correction can't be verified
+6. **A wrong map is worse than no map.** Where a correction can't be verified
    (timeline mapping, fuzzy term matching, "the device disappeared"), do
    nothing rather than something plausible. Several guards exist purely to
    refuse.
-6. **Don't hardcode paths.** The project folder moves. Find the root from
+7. **Don't hardcode paths.** The project folder moves. Find the root from
    `__file__` (or `common.ROOT`); `bin/meet` resolves `$0` through symlinks.
    `bin/relocate.sh` fixes the four things that genuinely need absolute paths
    (the venv, the PATH symlink, the launchd agent, the assistant skill).
-7. **Tests guard behaviour, not implementation.** The most valuable assertions
+8. **Tests guard behaviour, not implementation.** The most valuable assertions
    here are the negative ones: what must *not* be corrected, *not* be stopped,
    *not* be deleted. Add those first. `meet test` must pass before you ship.
-8. **Ship the fix, don't just commit it.** `VERSION`, `CHANGELOG.md`, the tag
+9. **Ship the fix, don't just commit it.** `VERSION`, `CHANGELOG.md`, the tag
    and the GitHub release move together, or nobody receives the fix. Use
    `bin/_release.sh <version>`; `bin/_verifypublic.sh` fails if they drift.
 

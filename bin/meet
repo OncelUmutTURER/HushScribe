@@ -104,6 +104,8 @@ update.cmd_version(load_config())" ;;
                     echo
                     "$PY" "$ROOT/tests/test_stop_survives.py" || exit 1
                     echo
+                    "$PY" "$ROOT/tests/test_quiet_while_recording.py" || exit 1
+                    echo
                     exec "$PY" "$ROOT/tests/test_langprior.py" ;;
   inspect)          exec "$ROOT/bin/inspect.sh" "$@" ;;
   pending)          exec "$ROOT/bin/pending.sh" "$@" ;;
