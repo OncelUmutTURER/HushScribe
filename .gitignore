@@ -16,8 +16,10 @@ glossary-candidates.md
 *.local.yaml
 
 # --- local-only working notes (customer/personal detail) ----------------------
-# the public, sanitised version of these is ENGINEERING-NOTES.md
-CLAUDE.md
+# CLAUDE.md IS tracked (sanitised agent guide). The company-specific half —
+# customer and product names, glossary paths, local device names — lives in
+# CLAUDE.local.md, which Claude Code also reads and which stays out of git.
+CLAUDE.local.md
 TEST-OKUMA-METNI.md
 
 # --- runtime state ------------------------------------------------------------
@@ -40,6 +42,10 @@ guard.log
 process.log
 stop.log
 start.log
+events.jsonl
+.events.jsonl*
+.ask.json
+.stop.lock
 *-transcript.md
 *-transcript.json
 *-transcript.raw.md

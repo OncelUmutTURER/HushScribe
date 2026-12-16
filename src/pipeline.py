@@ -6,8 +6,10 @@ import datetime as dt
 import difflib
 import json
 import sys
+import traceback
 from pathlib import Path
 
+import events as E
 from common import (find_output, fmt_ts, load_config, load_env, meetings_dir,
                     output_path)
 
@@ -120,6 +122,7 @@ def do_transcribe(session: Path, cfg: dict) -> Path:
             raise SystemExit(f"HATA: {p} yok. Önce kayıt yapman gerekiyor.")
 
     prog = Progress(session)
+    E.log(session, "transkript.adim.basladi", adim="whisper")
     print("\n[1/3] Transkript")
     # ÖNCE MİKROFON. Sıra 2026-09-28'de değişti: mikrofon yakın çekim ve temiz, dil
     # algılaması orada güvenilir. Sistem kanalı sıkıştırılmış ve gürültülü; kısa
@@ -147,6 +150,11 @@ def do_transcribe(session: Path, cfg: dict) -> Path:
     }
 
     sys_segs = sysr["segments"]
+    E.log(session, "transkript.adim.bitti", adim="whisper",
+          mic_segment=meta["mic_segments"], sys_segment=meta["sys_segments"],
+          mic_lang=meta["mic_lang"], sys_lang=meta["sys_lang"],
+          lang_prior=prior)
+    E.log(session, "transkript.adim.basladi", adim="diarization")
     print("\n[2/3] Konuşmacı ayrımı")
     if cfg["diarization"]["enabled"] and sys_segs:
         import diarize as D
@@ -161,6 +169,10 @@ def do_transcribe(session: Path, cfg: dict) -> Path:
         print(f"  atlandı ({reason})")
         sys_segs = [{**s, "speaker": "DIGER"} for s in sys_segs]
 
+    E.log(session, "transkript.adim.bitti", adim="diarization",
+          konusmaci=meta.get("speakers"), cihaz=meta.get("diar_device"),
+          cpu_fallback=meta.get("diar_fellback"))
+    E.log(session, "transkript.adim.basladi", adim="merge")
     print("\n[3/3] Birleştirme")
     prog.stage("merge")
 
@@ -220,11 +232,50 @@ def do_transcribe(session: Path, cfg: dict) -> Path:
     lang_note = "/".join(sorted(langs)) if langs else "?"
     people = len(meta.get("speakers") or []) + (1 if meta["mic_segments"] else 0)
     prog.finish()
+    E.log(session, "transkript.adim.bitti", adim="merge", satir=len(rows),
+          konusmaci=meta.get("speakers"))
+    _offer_tail_trim(session, cfg)
     notify("Transkript hazır — sırada /meeting-actions",
            f"{len(rows)} satır · {people} konuşmacı · {lang_note}",
            subtitle="Action item için Cowork'te /meeting-actions yaz",
            level="info", open_path=path)
     return path
+
+
+def _offer_tail_trim(session: Path, cfg: dict) -> None:
+    """Sonda konuşmasız uzun bir kuyruk kaldıysa KULLANICIYA SOR.
+
+    Kesinlikle kendiliğinden kırpmaz. Kullanıcının şartı aynen: *"bunu tabii ki
+    bana sorup yapmalı, yoksa önemli bir veriyi kaydedemeyebiliriz."* Soru
+    `<toplantı>/.ask.json` dosyasına yazılıyor, menü çubuğu modal olarak
+    soruyor; cevap ne olursa olsun olay günlüğüne düşüyor.
+
+    Not: ses kırpılsa bile orijinal kayıt kaybolmaz — `meet trim` kesmeden önce
+    transkripti süzer, meta'yı satırlardan yeniden hesaplar ve ne kesileceğini
+    `--dry-run` ile gösterebilir.
+    """
+    pp = cfg.get("post_process", {})
+    if not pp.get("offer_tail_trim", True):
+        return
+    try:
+        import record as R
+        import trimmeeting as TM
+        s = TM.suggest_tail(session, float(pp.get("tail_trim_min_s", 300)))
+        if s is None:
+            return
+        E.log(session, "kuyruk.tespit", **s)
+        print(f"\n  ⚠ Sonda {s['tail_s']/60:.1f} dakika konuşmasız kayıt var "
+              f"(son konuşma {s['cut_at']}).")
+        print(f"     Kırpmak için:  meet trim \"{session}\" --to {s['cut_at']}")
+        R.ask_user(session, "kuyruk-kirpma", "Kaydın sonunda konuşma yok",
+                   f"Bu toplantının son {s['tail_s']/60:.1f} dakikasında hiç "
+                   f"konuşma geçmiyor (son konuşma {s['cut_at']}).\n\n"
+                   f"Kuyruğu kırpayım mı? Ses ve transkript birlikte kesilir, "
+                   f"zaman damgaları ve sayımlar yeniden hesaplanır. "
+                   f"Emin değilsen 'Dokunma' de — komutu ben yine de yazdım.",
+                   action="trim", to=s["cut_at"], tail_s=s["tail_s"])
+    except Exception as exc:  # noqa: BLE001 — öneri, kritik yol değil
+        E.log(session, "kuyruk.tespit.hata", hata=str(exc)[:200])
 
 
 def do_actions(session: Path, cfg: dict) -> Path:
@@ -267,7 +318,18 @@ def main() -> None:
     print(f"Toplantı: {session}")
 
     if args.transcribe or args.all:
-        do_transcribe(session, cfg)
+        # HATA DA BİR OLAYDIR. Transkript adımı iki kez sessizce öldü ve sebebi
+        # ancak günler sonra, elle log kurcalayarak bulunabildi. Artık istisna
+        # toplantının kendi günlüğüne yazılıyor; `meet events` ilk bakışta
+        # gösteriyor.
+        E.log(session, "transkript.calistirildi", komut=sys.argv[1:])
+        try:
+            do_transcribe(session, cfg)
+        except BaseException as exc:         # noqa: BLE001 — yaz ve yeniden fırlat
+            E.log(session, "transkript.hata",
+                  hata=f"{type(exc).__name__}: {exc}"[:300],
+                  traceback=traceback.format_exc()[-1500:])
+            raise
     if args.actions or args.all:
         if cfg["actions"].get("enabled", False):
             do_actions(session, cfg)

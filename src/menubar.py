@@ -8,7 +8,9 @@ Başlatma:  meet menubar        (elle)
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import json
 import os
 import subprocess
 import threading
@@ -19,6 +21,7 @@ import rumps
 
 import audiodev
 import audiowatch
+import events as E
 import progress as P
 import record as R
 import update as U
@@ -196,6 +199,7 @@ class MeetingApp(rumps.App):
 
     def _tick_body(self) -> None:
         self._drain_alerts()
+        self._drain_asks()
         self._spin = (getattr(self, "_spin", 0) + 1) % len(SPIN)
 
         # KAYIT HER ZAMAN ÖNCE GELİR. Arka arkaya iki toplantıya girildiğinde
@@ -350,6 +354,7 @@ class MeetingApp(rumps.App):
     def set_lang(self, sender) -> None:
         code = dict((l, c) for l, c in LANGS)[sender.title]
         self.lang_choice = code
+        self.ev("menu.dil", secim=code, kayit_var=bool(read_state()))
         self._refresh_lang_marks()
         if read_state():
             r = subprocess.run([MEET, "lang", code], capture_output=True, text=True)
@@ -387,8 +392,12 @@ class MeetingApp(rumps.App):
 
     def _run_async(self, args: list[str], _label: str) -> None:
         """Komutu arka planda çalıştır — `snooze` kaydı durdurabilir, bu sürüyor."""
+        self.ev("menu.komut", komut=[str(a) for a in args[1:]])
+
         def work() -> None:
             r = subprocess.run(args, capture_output=True, text=True)
+            self.ev("menu.komut.bitti", komut=[str(a) for a in args[1:]],
+                    rc=r.returncode)
             if r.returncode != 0:
                 notify("⚠ Komut başarısız", (r.stderr or r.stdout).strip()[:180],
                        level="error")
@@ -482,6 +491,7 @@ class MeetingApp(rumps.App):
     def toggle_auto(self, _) -> None:
         """Toplantıda otomatik kayıt: mikrofon kullanıma girince kaydı başlat."""
         on = not bool(self.i_auto.state)
+        self.ev("menu.otomatik_kayit", acik=on)
         audiowatch.set_autostart(on)
         self.i_auto.state = 1 if on else 0
         if on:
@@ -535,6 +545,53 @@ class MeetingApp(rumps.App):
     # bir sonraki turda gösteriyor.
     def alert_main(self, title: str, message: str) -> None:
         self._alerts.append((title, message))
+
+    def _drain_asks(self) -> None:
+        """Guard'ın bıraktığı ONAY sorularını göster ve cevabı uygula.
+
+        Guard ayrı bir süreç, penceresi yok; macOS'ta modal YALNIZCA buradan
+        (ana iş parçacığından) açılabiliyor. Soru `<toplantı>/.ask.json`
+        dosyasında duruyor, biz soruyoruz, cevabı olay günlüğüne yazıyoruz.
+
+        **Onay olmadan hiçbir şey durdurulmaz ya da kırpılmaz.** Kullanıcının
+        şartı: "bunu tabii ki bana sorup yapmalı, yoksa önemli bir veriyi
+        kaydedemeyebiliriz."
+        """
+        root = meetings_dir(self.cfg)
+        if not root.exists():
+            return
+        for d in sorted(root.iterdir(), reverse=True)[:40]:
+            f = d / R.ASK_NAME
+            if not f.is_file():
+                continue
+            try:
+                q = json.loads(f.read_text(encoding="utf-8"))
+                f.unlink()
+            except (OSError, ValueError):
+                with contextlib.suppress(OSError):
+                    f.unlink()
+                continue
+            evet = "Kaydı Durdur" if q.get("action") == "stop" else "Evet, Kırp"
+            try:
+                resp = rumps.alert(title=q.get("title", "Onay"),
+                                   message=q.get("body", ""),
+                                   ok=evet, cancel="Kayda Devam Et"
+                                   if q.get("action") == "stop" else "Dokunma")
+            except Exception as exc:  # noqa: BLE001
+                print(f"[menubar] onay penceresi açılamadı: {exc}", flush=True)
+                notify(q.get("title", "Onay"), str(q.get("body"))[:180], level="warn")
+                continue
+            onay = bool(resp)
+            E.log(d, "onay.cevap", key=q.get("key"), action=q.get("action"),
+                  onay=onay, kaynak="menu")
+            if not onay:
+                continue
+            if q.get("action") == "stop":
+                self._run(["stop", q.get("reason", "kullanici-onayi")],
+                          "Kayıt durduruldu")
+            elif q.get("action") == "trim":
+                self._run_async([MEET, "trim", str(d), "--to", q["to"]],
+                                "Kuyruk kırpıldı")
 
     def _drain_alerts(self) -> None:
         while self._alerts:
@@ -641,13 +698,19 @@ class MeetingApp(rumps.App):
                    "yavaşlar.", level="warn")
             return
 
+        self.ev("menu.transkript.secildi", toplanti=d.name)
+        E.log(d, "transkript.elle.istendi", kaynak="menu")
+
         def work() -> None:
             self.busy = True
+            t0 = time.time()
             try:
                 r = subprocess.run([MEET, "transcribe", str(d)],
                                    capture_output=True, text=True)
             finally:
                 self.busy = False
+            E.log(d, "transkript.elle.bitti", rc=r.returncode,
+                  saniye=round(time.time() - t0, 1))
             if r.returncode != 0:
                 tail = "\n".join((r.stderr or r.stdout).strip().splitlines()[-4:])
                 notify("⚠ İşleme başarısız", tail[:200], level="error",
@@ -772,11 +835,28 @@ class MeetingApp(rumps.App):
         subprocess.run(["open", str(meetings_dir(self.cfg))], check=False)
 
     # ------------------------------------------------------------------
+    def ev(self, kind: str, **fields) -> None:
+        """Menüde YAPILAN SEÇİMİ kaydet.
+
+        Bir kaydı sonradan incelerken en çok eksik olan şey buydu: kullanıcının
+        o sırada neye tıkladığı hiçbir yerde yazmıyordu, dolayısıyla "menüden
+        durdurdum ama olmadı" gibi bir şikâyet doğrulanamıyordu.
+        """
+        try:
+            E.log_global(meetings_dir(self.cfg), kind, kaynak="menu", **fields)
+        except Exception:  # noqa: BLE001
+            pass
+
     def _run(self, args: list[str], ok_msg: str) -> None:
+        self.ev("menu.komut", komut=list(args))
+
         def work() -> None:
             self.busy = True
+            t0 = time.time()
             r = subprocess.run([MEET, *args], capture_output=True, text=True)
             self.busy = False
+            self.ev("menu.komut.bitti", komut=list(args), rc=r.returncode,
+                    saniye=round(time.time() - t0, 1))
             if r.returncode != 0:
                 tail = "\n".join((r.stderr or r.stdout).strip().splitlines()[-4:])
                 notify("⚠ Hata", tail[:220], level="error")

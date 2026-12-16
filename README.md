@@ -137,13 +137,18 @@ meet status               # elapsed time, microphone, part, output device
 meet snooze 30            # do not record anything for 30 minutes
 meet lang tr              # mark the language from here on
 meet pending              # meetings with no action-item report yet
+meet events [folder]      # what happened: devices, menu choices, steps, errors
 meet inspect [folder]     # levels, RMS profile over time, guard log, device formats
 meet split [folder] --at 01:12:30    # two meetings landed in one recording
+meet trim  [folder] --suggest        # find a tail with no speech in it
 meet trim  [folder] --to 01:05:00    # cut a tail the recorder kept going into
 meet audit [--fix]        # ghost processes, leftovers, stale state
 meet version              # version + new-release check (never installs anything)
-meet test                 # the regression suite (10 files)
+meet test                 # the regression suite
 ```
+
+When something looks wrong, **[docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md)** walks
+through these in order.
 
 `meet help` lists everything.
 

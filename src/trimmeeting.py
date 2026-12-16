@@ -185,6 +185,66 @@ def trim(session: Path, start: float = 0.0, end: float | None = None,
     return 0
 
 
+def tail_silence(rows: list[dict], total_s: float,
+                 min_tail_s: float = 300.0) -> tuple[float, float] | None:
+    """Kaydın SONUNDA konuşma olmayan uzun kuyruk var mı → (kesme noktası, süre).
+
+    Kullanıcının tarifi (2026-12-16): toplantı bitiyor ama kayıt kapanmıyor ve
+    sonda *"konuşma olmayan (ama bazen bilgisayar sesleri olabilir)"* bir kuyruk
+    kalıyor. Ölçüt bu yüzden SEVİYE DEĞİL, transkript: son konuşma satırından
+    sonra hiç satır yoksa orası kuyruktur. Seviyeye bakmak bu projede defalarca
+    yanlış karar verdirdi — bildirim sesi, tarayıcı, müzik hepsi "ses" sayılıyor.
+
+    `min_tail_s` yüksek tutuldu (5 dakika): kısa bir sessizlik toplantının
+    doğal sonu olabilir ve kırpmaya değmez.
+    """
+    if not rows or total_s <= 0:
+        return None
+    last_end = max(float(r.get("end") or r.get("start") or 0) for r in rows)
+    tail = total_s - last_end
+    if tail < min_tail_s:
+        return None
+    return last_end, tail
+
+
+def recording_length(session: Path) -> float:
+    """Kaydın TRANSKRİPT SAATİYLE uzunluğu (duvar saati), saniye.
+
+    Dosya süresi doğrudan kullanılamaz, iki ayrı sebepten:
+
+    1. Yakalama duvar saatinin gerisinde kalıyor (ölçüldü: sys.wav medyan %6.4
+       kısa) — `timeline.json` varsa dosya saatini duvar saatine çeviriyor.
+    2. Bir kanal bozuk veri yazmışsa süresi KATLANABİLİYOR: 2026-12-11'de
+       mic.wav 2404 saniyelik toplantıda 4800 saniye göründü. `max()` almak o
+       kayıtta 36 dakikalık hayali bir kuyruk uydurdu.
+
+    Bu yüzden önce `sys.wav` (loopback hiç kesilmez, rotasyon görmez), yoksa
+    mic.wav.
+    """
+    import timeline as TL
+    for ch in ("sys", "mic"):
+        p = session / f"{ch}.wav"
+        if p.exists() and p.stat().st_size > 1024:
+            return TL.wall_time(session, _wav_duration(p), channel=ch)
+    return 0.0
+
+
+def suggest_tail(session: Path, min_tail_s: float = 300.0) -> dict | None:
+    """Kırpma önerisi — hiçbir şey DEĞİŞTİRMEZ, yalnızca hesaplar."""
+    try:
+        _, rows = load_rows(session)
+    except SystemExit:
+        return None
+    total = recording_length(session)
+    hit = tail_silence(rows, total, min_tail_s)
+    if hit is None:
+        return None
+    cut_at, tail = hit
+    return {"cut_at_s": round(cut_at, 1), "tail_s": round(tail, 1),
+            "total_s": round(total, 1), "cut_at": fmt_ts(cut_at),
+            "son_satir": (rows[-1].get("text") or "")[:120]}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(
         description="Kaydın başından/sonundan fazlalığı kırpar (ses + transkript)",
@@ -194,8 +254,24 @@ def main() -> None:
     ap.add_argument("--to", dest="end", help="buradan sonrasını at")
     ap.add_argument("--dry-run", action="store_true",
                     help="hiçbir şey yazma, ne olacağını göster")
+    ap.add_argument("--suggest", action="store_true",
+                    help="sondaki konuşmasız kuyruğu bul ve komutu yaz (hiçbir şey kesmez)")
     a = ap.parse_args()
     session = resolve_session(a.session)
+    if a.suggest:
+        s = suggest_tail(session)
+        if s is None:
+            print(f"{session.name}: sonda kırpılacak uzun bir konuşmasız kuyruk yok.")
+            return
+        print(f"{session.name}")
+        print(f"  toplam süre        : {fmt_ts(s['total_s'])}")
+        print(f"  son konuşma        : {s['cut_at']}  “{s['son_satir']}”")
+        print(f"  konuşmasız kuyruk  : {s['tail_s']/60:.1f} dakika")
+        print(f"\n  Önce ne olacağını gör:\n"
+              f"    meet trim \"{session}\" --to {s['cut_at']} --dry-run\n"
+              f"  Sonra uygula:\n"
+              f"    meet trim \"{session}\" --to {s['cut_at']}")
+        return
     trim(session,
          parse_time(a.start) if a.start else 0.0,
          parse_time(a.end) if a.end else None,

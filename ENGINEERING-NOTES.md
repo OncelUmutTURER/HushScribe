@@ -526,6 +526,63 @@ Three things learned building it:
 - **Chase only "too fast".** "Too slow" is already caught by the existing level
   check; wiring both to the same response means two things reacting to one event.
 
+### The event log, and why it took four investigations to write it
+
+Four separate diagnoses in this project ended with "the root cause could not be
+recovered": two meetings that never got a transcript, a pause that didn't hold,
+a menu that ignored its user, a microphone that recorded noise. Each time the
+missing piece was the same — what the machine looked like at that moment, and
+what the user had actually clicked.
+
+Every meeting folder now carries an `events.jsonl`, with a second log outside the
+folders for things that aren't tied to a meeting. `meet events <folder>` reads
+it. It holds a device snapshot taken before, during and after the recording (the
+current output, every output, every input with its index, the microphone
+priority), each microphone attempt with its measured byte rate, every decision
+the guard made, every menu choice, each pipeline stage with its start and end,
+and any exception with its traceback.
+
+Three rules, written at the top of `events.py`: writing a log line must never
+raise (losing the log beats losing the meeting), event names are stable because
+other code and future agents match on them, and **the device snapshot must never
+be taken on the UI thread** — it shells out, and a stalled call there freezes the
+menu.
+
+It earned its place on the first live test: a six-second recording surfaced
+`transkript.baslamadi exit=1 UnboundLocalError`, a bug in the logging change
+itself. Under the old setup that would have shown up days later as "this meeting
+has no transcript".
+
+### One channel stops, the other keeps going — detect, then ask
+
+Reported behaviour: *"sometimes the durations of sys.wav and mic.wav are very
+different — one of them works out that the meeting ended but the other doesn't,
+so it keeps going and the meeting never closes."*
+
+The guard now watches both ffmpeg progress counters. If one has written nothing
+for 150 seconds while the other is still going, a notification goes out and the
+menu bar opens a modal asking whether to stop. Three decisions shape it:
+
+- **If both channels stall, there is no verdict.** That is a sleeping machine or
+  a stuck disk, not a channel fault, and a wrong diagnosis is worse than none.
+- **The guard never stops the recording itself.** It writes the question to a
+  file and the menu bar asks, partly because macOS only allows a modal from the
+  main thread, and mostly because the user's standing instruction is that
+  nothing gets stopped or cut without being asked first.
+- **It asks once per meeting.** Answering "keep recording" ends the matter.
+
+The same applies after transcription: if the recording ends with a long stretch
+containing no speech, the tool offers to trim it. The test is the **transcript**,
+not the level — the tail often contains notification sounds, a browser, music,
+and every level-based rule this project has tried produced a wrong answer.
+
+One measured mistake in that feature: the first version took the longer of the
+two channel durations as the recording length. On a meeting whose microphone
+channel had been written at double rate, that invented a **36-minute tail that
+did not exist** and offered to delete half the meeting. The reference is now the
+loopback channel, converted to wall-clock time. Across 235 meetings: three false
+positives before, two genuine tails after.
+
 ### A frozen menu is a recording that cannot be stopped
 
 On the same meeting, the user could not stop the recording from the menu bar: it

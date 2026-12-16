@@ -17,7 +17,9 @@ echo "=== gizli kalması gerekenler depoya girmiyor mu ==="
 # izlenmeye başladıysa .gitignore'da olsa bile "yok sayılmıyor" der ve asıl soru
 # zaten budur. Bu yüzden iki şeyi birden sınıyoruz: index'te mi, ve desen tutuyor mu.
 FAIL=0
-for f in .env config.yaml glossary.md glossary-candidates.md CLAUDE.md \
+# CLAUDE.md ARTIK DEPODA (temizlenmiş ajan kılavuzu). Kuruma özel yarısı
+# CLAUDE.local.md'de duruyor ve burada aranan odur.
+for f in .env config.yaml glossary.md glossary-candidates.md CLAUDE.local.md \
          TEST-OKUMA-METNI.md venv .state.json .autostart-enabled; do
   if [ ! -e "$f" ]; then
     echo "  · $f (dosya yok)"

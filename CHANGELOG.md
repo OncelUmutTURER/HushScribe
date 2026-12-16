@@ -18,6 +18,54 @@ default changed, the entry tells you what was measured.
 
 Nothing yet.
 
+## [1.1.0] — 2026-12-16
+
+### Added
+
+- **An event log per meeting (`events.jsonl`), read with `meet events`.** Four
+  separate investigations in this project ended with "the root cause could not be
+  recovered", and every time the missing piece was the same: what the machine
+  looked like at that moment, and what the user had actually clicked. The log now
+  records a device snapshot before, during and after the recording (current
+  output, every output, every input with its index, microphone priority), each
+  microphone attempt with its measured data rate, every guard decision, every menu
+  bar choice, each transcription stage with its start and end, and any exception
+  with its traceback. A second log outside the meeting folders covers things not
+  tied to one meeting.
+
+  It proved itself on its first live test by catching a bug in the logging change
+  itself — a six-second recording surfaced `transkript.baslamadi exit=1
+  UnboundLocalError`, which under the old setup would have shown up days later as
+  "this meeting has no transcript".
+
+- **One channel stalling while the other records is now noticed, and you are
+  asked.** The guard watches both ffmpeg progress counters; if one writes nothing
+  for 150 seconds while the other continues, a notification goes out and the menu
+  bar asks whether to stop. If *both* stall there is no verdict — that is a
+  sleeping machine, not a channel fault. The guard never stops a recording itself;
+  it leaves the question and the menu bar asks, because **nothing is stopped or
+  cut without a confirmation**, and because macOS only allows a dialog from the
+  main thread.
+
+- **`meet trim --suggest`, and an offer after transcription.** If a recording ends
+  with a long stretch containing no speech, the tool finds it and offers to trim.
+  The test is the transcript, not the level: these tails usually contain
+  notification sounds, a browser or music, and every level-based rule tried in this
+  project produced a wrong answer. A measured mistake while building it is worth
+  recording — taking the longer of the two channel durations as the recording
+  length invented a 36-minute tail on a meeting whose microphone had been written
+  at double rate, and offered to delete half of it. The reference is now the
+  loopback channel converted to wall-clock time; across 235 meetings that is three
+  false positives before and two genuine tails after.
+
+- **`CLAUDE.md`** — a guide for AI agents working on this repo: what it is, the
+  rules, the architecture, where things live, and how to diagnose a recording.
+  Installation-specific detail (device names, customer vocabulary, glossary paths)
+  belongs in `CLAUDE.local.md`, which stays out of git.
+
+- **[docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md)** — what to run, in what order, when
+  a recording goes wrong.
+
 ## [1.0.5] — 2026-12-16
 
 ### Added

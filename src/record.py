@@ -27,6 +27,7 @@ import traceback
 from pathlib import Path
 
 import audiodev
+import events as E
 from common import (FFMPEG, die, find_device, list_audio_devices, load_config,
                     meetings_dir, probe_channels, read_state, write_state)
 from notify import notify
@@ -437,6 +438,8 @@ def _open_mic_checked(cfg: dict, session: Path, out: Path, log: Path,
                 f"{rate/1000:.1f} kB/sn (beklenen {exp/1000:.1f}) → {verdict}")
         print("  " + line)
         _slog(session, line)
+        E.log(session, "mikrofon.deneme", n=n, index=idx, device=name,
+              rate_bps=round(rate), expected_bps=exp, verdict=verdict)
         if verdict == "tamam":
             return proc, name, idx
         last = (proc, name, idx)
@@ -505,6 +508,9 @@ def cmd_start(title: str | None = None, limit_min: float | None = None) -> None:
             f"çağıran: {_caller()}\n", encoding="utf-8")
     except OSError:
         pass
+    E.both(session, mdir, "kayit.basladi", title=title, caller=_caller(),
+           limit_min=limit_min)
+    E.log(session, "cihazlar", **E.snapshot(cfg, "kayit-oncesi"))
 
     # --- çıkış cihazını doğru Multi-Output'a al -----------------------------
     prev_out = None
@@ -550,6 +556,10 @@ def cmd_start(title: str | None = None, limit_min: float | None = None) -> None:
     _slog(session, f"sistem kanalı hızı: {srate/1000:.1f} kB/sn "
                    f"(beklenen {expected_bytes_per_s(cfg)/1000:.1f}) → "
                    f"{rate_verdict(srate, expected_bytes_per_s(cfg))}")
+    E.log(session, "kanal.hiz", kanal="sys", index=sys_idx,
+          device=a["sys_device"], rate_bps=round(srate),
+          expected_bps=expected_bytes_per_s(cfg),
+          verdict=rate_verdict(srate, expected_bytes_per_s(cfg)))
 
     mic_proc, mic_name, mic_idx = _open_mic_checked(
         cfg, session, session / "mic.part01.wav", p1_log, cands)
@@ -570,6 +580,10 @@ def cmd_start(title: str | None = None, limit_min: float | None = None) -> None:
         state["limit_min"] = float(limit_min)
         state["stop_at"] = time.time() + float(limit_min) * 60
     write_state(state)
+    E.log(session, "kayit.akis.kuruldu", mic_device=mic_name, mic_index=mic_idx,
+          mic_rank=rank, sys_device=a["sys_device"], sys_index=sys_idx,
+          prev_output=prev_out)
+    E.log(session, "cihazlar", **E.snapshot(cfg, "kayit-sirasinda"))
     print(f"\n● KAYIT BAŞLADI\n  {session}")
     if limit_min:
         print(f"  ⏱ süre sınırı: {limit_min:.0f} dakika "
@@ -659,6 +673,8 @@ def cmd_guard() -> None:
                 ok = audiodev.set_output(target)
                 print(f"[guard {stamp}] çıkış '{cur}' idi -> '{target}' "
                       f"({why}) {'✓' if ok else 'BAŞARISIZ'}", flush=True)
+                E.log(session, "guard.cikis.duzeltildi", onceki=cur, yeni=target,
+                      sebep=why, basarili=ok)
                 if ok:
                     notify("Ses çıkışı düzeltildi", f"{cur} → {target}",
                            subtitle="Loopback kaydı korundu", level="quiet")
@@ -672,6 +688,9 @@ def cmd_guard() -> None:
 
         # 2b) mikrofon akışı DOĞRU HIZDA mı (seviyeye bakarak anlaşılmıyor)
         _watch_mic_rate(cfg, st, session, stamp)
+
+        # 2c) iki kanal birbirinden kopmuş mu (biri bitmiş, öteki sürüyor)
+        _watch_channel_drift(cfg, st, session, stamp)
 
         # 3) loopback gerçekten ses alıyor mu
         _watch_silence(cfg, st, session, stamp)
@@ -792,6 +811,7 @@ def _guard_stop(cfg: dict, st: dict, stamp: str, log: str, title: str,
     if read_state() is None:          # bu arada elle durdurulmuş olabilir
         return True
     print(f"[guard {stamp}] {log} — kayıt durduruluyor", flush=True)
+    E.log(st.get("session_dir"), "guard.durdurdu", gerekce=log, baslik=title)
     set_snooze(float(cfg.get("guard", {}).get("stop_cooldown_s", 300)), "guard")
     meet = ROOT / "bin" / "meet"
     subprocess.Popen([str(meet), "stop", "guard"], stdin=subprocess.DEVNULL,
@@ -983,6 +1003,109 @@ _MIC_DEAD: dict = {"strikes": 0, "restarts": 0, "times": []}
 _MIC_RATE: dict = {"file": None, "size0": 0, "t0": 0.0, "warned": False}
 _RATE_MIN_SPAN = 45.0
 
+# --------------------------------------------------------------------------
+# iki kanal birbirinden koptu mu
+# --------------------------------------------------------------------------
+ASK_NAME = ".ask.json"
+_DRIFT: dict = {"mic": None, "sys": None, "mic_t": 0.0, "sys_t": 0.0, "asked": False}
+
+
+def ask_user(session: Path, key: str, title: str, body: str, action: str,
+             **extra) -> None:
+    """Menü çubuğundan ONAY İSTE. Soruyu dosyaya yazar, menü gösterir.
+
+    Guard ayrı bir süreç ve hiçbir penceresi yok; macOS'ta modal pencere
+    YALNIZCA menü çubuğunun ana iş parçacığından açılabiliyor (bu kural bu
+    projede bir kez `NSWindow should only be instantiated on the main thread`
+    hatasıyla öğrenildi). Bu yüzden guard soruyu bırakıyor, menü soruyor.
+
+    Kullanıcının isteği net: **onay almadan hiçbir kayıt durdurulmaz ya da
+    kırpılmaz** — "yoksa önemli bir veriyi kaydedemeyebiliriz".
+    """
+    payload = {"key": key, "title": title, "body": body, "action": action,
+               "session": str(session),
+               "ts": dt.datetime.now().isoformat(timespec="seconds"), **extra}
+    try:
+        (session / ASK_NAME).write_text(json.dumps(payload, ensure_ascii=False),
+                                        encoding="utf-8")
+    except OSError:
+        pass
+    E.log(session, "onay.soruldu", key=key, action=action, **extra)
+
+
+def drift_decision(mic_idle: float, sys_idle: float, stall_s: float) -> str | None:
+    """Hangi kanal durdu? 'mic' · 'sys' · None.
+
+    KURAL: biri durmuş ÖTEKİ SÜRÜYORSA sapma vardır. İkisi birden duraksadıysa
+    (makine uykuya daldı, disk takıldı) bu bir kanal sorunu değildir ve burada
+    karar verilmez — yanlış teşhis, teşhissizlikten kötüdür.
+    """
+    if mic_idle >= stall_s and sys_idle < stall_s:
+        return "mic"
+    if sys_idle >= stall_s and mic_idle < stall_s:
+        return "sys"
+    return None
+
+
+def _watch_channel_drift(cfg: dict, st: dict, session: Path, stamp: str) -> None:
+    """Bir kanal yazmayı bıraktı ama öteki sürüyor mu.
+
+    Kullanıcının tarifi (2026-12-16): *"bazen sys.wav ile mic.wav'ın süreleri
+    çok farklı olabiliyor — bir şekilde biri toplantının bittiğini anlıyor ama
+    diğeri anlamadığı için devam ediyor ve toplantı kapanmıyor."*
+
+    Ölçüt dosya boyutu DEĞİL, ffmpeg'in kendi ilerleme sayacı: wav çıktısı
+    tamponlandığı için `stat` canlı bir yakalamada altı saniye boyunca 0
+    gösterebiliyor (ölçüldü). İlerleme satırındaki `time=` ise
+    `-use_wallclock_as_timestamps` sayesinde gerçek geçen süre.
+
+    Karar vermiyoruz, SORUYORUZ: bildirim gider ve menü çubuğu "durdurayım mı"
+    diye modal açar. Sessiz kalınırsa kayıt sürer.
+    """
+    g = cfg.get("guard", {})
+    if not g.get("watch_channel_drift", True):
+        return
+    stall_s = float(g.get("channel_stall_s", 150))
+    now = time.time()
+    logs = {"mic": session / f"mic.part{st['mic']['part']:02d}.log",
+            "sys": session / "sys.ffmpeg.log"}
+    for ch, lg in logs.items():
+        pts = _progress_points(lg)
+        cur = pts[-1][1] if pts else None
+        if cur is None:
+            continue
+        if _DRIFT[ch] is None or cur > _DRIFT[ch]:
+            _DRIFT[ch], _DRIFT[f"{ch}_t"] = cur, now
+    if _DRIFT["mic"] is None or _DRIFT["sys"] is None:
+        return
+
+    stalled = drift_decision(now - _DRIFT["mic_t"], now - _DRIFT["sys_t"], stall_s)
+    if stalled is None or _DRIFT["asked"]:
+        return
+    _DRIFT["asked"] = True
+    live = "sys" if stalled == "mic" else "mic"
+    fark = abs(_DRIFT["mic"] - _DRIFT["sys"])
+    adlar = {"mic": "mikrofon", "sys": "sistem sesi"}
+    print(f"[guard {stamp}] {adlar[stalled]} kanalı {now - _DRIFT[stalled + '_t']:.0f} "
+          f"saniyedir yazmıyor, {adlar[live]} sürüyor — kullanıcıya soruluyor",
+          flush=True)
+    E.log(session, "kanal.sapmasi", duran=stalled, suren=live,
+          duran_idle_s=round(now - _DRIFT[stalled + "_t"]),
+          mic_s=round(_DRIFT["mic"], 1), sys_s=round(_DRIFT["sys"], 1),
+          fark_s=round(fark, 1))
+    notify("⚠ Bir ses kanalı durdu",
+           f"{adlar[stalled].capitalize()} kanalı yazmayı bıraktı, "
+           f"{adlar[live]} sürüyor. Menüden onay bekleniyor.",
+           subtitle=session.name, level="error")
+    ask_user(session, "kanal-sapmasi", "Bir ses kanalı durmuş",
+             f"{adlar[stalled].capitalize()} kanalı "
+             f"{now - _DRIFT[stalled + '_t']:.0f} saniyedir hiç veri yazmıyor, "
+             f"{adlar[live]} kanalı ise kaydetmeye devam ediyor "
+             f"(aradaki fark {fark/60:.1f} dakika).\n\n"
+             f"Toplantı bittiyse kaydı şimdi durdurabilirim. Sürüyorsa "
+             f"'Kayda Devam Et' de — bir daha sormam.",
+             action="stop", reason="kanal-sapmasi")
+
 
 def _watch_mic_rate(cfg: dict, st: dict, session: Path, stamp: str) -> None:
     """Mikrofon dosyası saniyede DOĞRU kadar mı büyüyor.
@@ -1017,6 +1140,8 @@ def _watch_mic_rate(cfg: dict, st: dict, session: Path, stamp: str) -> None:
     if rate_verdict(rate, exp) != "hizli":
         return
     _MIC_RATE["warned"] = True       # bu parça için bir kez
+    E.log(session, "guard.mikrofon.hizi.bozuk", oran=round(rate / exp, 2),
+          rate_bps=round(rate), expected_bps=exp, parca=st["mic"]["part"])
     print(f"[guard {stamp}] mikrofon akışı {rate/exp:.2f}x hızlı yazıyor "
           f"({rate/1000:.1f} kB/sn) — cihaz beklenen biçimde veri vermiyor, "
           f"kanal yeniden kuruluyor", flush=True)
@@ -1217,6 +1342,7 @@ def _rotate_mic(cfg: dict, st: dict, session: Path, name: str, idx: int) -> None
                  "rank": _mic_rank(cfg, name)}
     st["parts"].append({"n": n, "file": out.name, "log": log.name, "device": name})
     write_state(st)
+    E.log(session, "guard.mikrofon.rotasyon", parca=n, device=name, index=idx)
     print(f"[guard] parça {n} başladı: {name}", flush=True)
     notify("Mikrofon değişti", f"Kayıt {name} üzerinden devam ediyor",
            subtitle=f"Parça {n} — toplantı kesilmedi", level="info")
@@ -1390,7 +1516,13 @@ def _stop_body(cfg: dict, st: dict, session: Path) -> None:
         print(f"  mikrofon {len(parts)} parçada kaydedildi "
               f"({', '.join(p['device'] for p in parts)}) ve birleştirildi")
 
-    mins = int(_dur(session / "sys.wav") // 60)
+    mic_s, sys_s = _dur(session / "mic.wav"), _dur(session / "sys.wav")
+    E.both(session, meetings_dir(cfg), "kayit.durdu",
+           mic_s=round(mic_s, 1), sys_s=round(sys_s, 1),
+           fark_s=round(abs(mic_s - sys_s), 1), parcalar=len(parts))
+    E.log(session, "cihazlar", **E.snapshot(cfg, "kayit-sonrasi"))
+
+    mins = int(sys_s // 60)
     notify("Kayıt durdu", f"{mins} dakika — transkript hazırlanıyor",
            subtitle=session.name, level="info", open_path=session)
 
@@ -1450,6 +1582,7 @@ def _start_transcription(session: Path) -> None:
     ilerleme göstergesi de anlamsızlaştı.
     """
     if (pid := _transcription_running(session)) is not None:
+        E.log(session, "transkript.atlandi", sebep="zaten calisiyor", pid=pid)
         print(f"  Bu toplantı için transkript zaten çalışıyor (pid {pid}), "
               f"ikinci süreç başlatılmadı.")
         return
@@ -1458,6 +1591,7 @@ def _start_transcription(session: Path) -> None:
     proc = subprocess.Popen([str(meet), "transcribe", str(session)],
                             stdin=subprocess.DEVNULL,
                             stdout=log, stderr=log, start_new_session=True)
+    E.log(session, "transkript.baslatildi", pid=proc.pid)
     print(f"\n  Transkript arka planda başladı (pid {proc.pid}).\n"
           f"  İlerleme: tail -f \"{session / 'process.log'}\"")
 
@@ -1473,6 +1607,7 @@ def _start_transcription(session: Path) -> None:
             tail = " | ".join(tail)
         except OSError:
             pass
+        E.log(session, "transkript.baslamadi", exit=proc.poll(), tail=str(tail)[:300])
         print(f"  ⚠ TRANSKRİPT BAŞLAMADI (çıkış kodu {proc.poll()}). {tail}")
         notify("⚠ Transkript başlamadı", "Menüden 'Transkript Çıkar' ile elle "
                "başlatabilirsin.", subtitle=session.name, level="error",

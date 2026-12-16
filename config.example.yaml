@@ -184,6 +184,11 @@ post_process:
   auto_transcribe: true   # start transcription automatically when recording stops
   delete_mic_parts: true  # remove mic.partNN.wav once the merge is verified
 
+  # After transcription, if the END of the recording has a long stretch with no
+  # speech, OFFER to trim it. Never trims on its own — the menu bar asks first.
+  offer_tail_trim: true
+  tail_trim_min_s: 300
+
 # Guard process: runs for the duration of each recording.
 guard:
   enabled: true
@@ -203,6 +208,11 @@ guard:
   # seviyesinde gürültü yazdı; hem sessizlik nöbetçisi hem seviye kontrolü
   # "sağlıklı" dedi ve toplantının mikrofon kanalı tamamen kayboldu.
   watch_mic_rate: true
+
+  # İki kanaldan biri yazmayı bırakıp öteki sürerse kullanıcıya SOR.
+  # (Kayıt asla onaysız durdurulmaz.)
+  watch_channel_drift: true
+  channel_stall_s: 150
   mic_dead_strikes: 3     # 3 × poll_s = 12 s dead before the stream is rebuilt
 
   # The brake must be a RATE, not a total. With a fixed total of 15, a 68-minute
