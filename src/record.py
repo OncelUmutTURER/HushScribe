@@ -1353,30 +1353,56 @@ def _rotate_mic(cfg: dict, st: dict, session: Path, name: str, idx: int) -> None
 # ==========================================================================
 
 class _Tee:
-    """Yazılanı hem ekrana hem dosyaya geçirir, her satırda flush eder."""
+    """Yazılanı hem ekrana hem dosyaya geçirir, her satırda flush eder.
+
+    GÜNLÜK YAZAMAMAK DURDURMAYI ENGELLEMEZ. İlk sürümde dosya doğrudan
+    açılıyordu ve toplantı klasörü ortadan kalkmışsa `open()` FileNotFoundError
+    atıp `cmd_stop`'u daha hiçbir şey yapmadan öldürüyordu: ffmpeg süreçleri
+    çalışmaya devam ediyor, durum dosyası duruyor, menüdeki "Kaydı Durdur"
+    hiçbir işe yaramıyordu.
+
+    Yaşandı (2026-12-16): kullanıcı istemediği bir kaydın klasörünü Finder'dan
+    çöp kutusuna attı. ffmpeg aynı inode'lara yazmayı sürdürdü (dosyalar çöpte
+    büyümeye devam etti), ama hem izleyicinin 16:29'daki durdurması hem de
+    kullanıcının 16:42'deki menü tıklaması bu satırda sessizce öldü. Klasörde
+    ne `stop.log` ne `.stop.lock` oluşmuştu — kanıt tam olarak budur.
+    """
 
     def __init__(self, path: Path, stream) -> None:
-        self.f = open(path, "a", encoding="utf-8")
         self.s = stream
+        self.f = None
+        try:
+            # Klasörü YENİDEN YARATMA. Kullanıcı sildiyse sebebi vardır; bu
+            # proje bir kez "onarma" denedi ve kullanıcıyla savaştı. Günlük
+            # yazılamıyorsa olay genel günlüğe düşer, klasör diriltilmez.
+            self.f = open(path, "a", encoding="utf-8")
+        except OSError as exc:
+            # Dosyasız devam: durdurma günlükten ÖNEMLİDİR.
+            with contextlib.suppress(Exception):
+                stream.write(f"  ⚠ {path} yazılamıyor ({exc}); "
+                             f"durdurma günlüksüz sürüyor\n")
 
     def write(self, b: str) -> int:
         try:
             self.s.write(b)
         except Exception:  # noqa: BLE001 — ekran yoksa dosya yine yazılsın
             pass
-        self.f.write(b)
-        self.f.flush()
+        if self.f is not None:
+            with contextlib.suppress(Exception):
+                self.f.write(b)
+                self.f.flush()
         return len(b)
 
     def flush(self) -> None:
-        try:
-            self.s.flush()
-        except Exception:  # noqa: BLE001
-            pass
-        self.f.flush()
+        for t in (self.s, self.f):
+            if t is not None:
+                with contextlib.suppress(Exception):
+                    t.flush()
 
     def close(self) -> None:
-        self.f.close()
+        if self.f is not None:
+            with contextlib.suppress(Exception):
+                self.f.close()
 
 
 def _claim_stop(session: Path) -> int | None:
@@ -1393,6 +1419,8 @@ def _claim_stop(session: Path) -> int | None:
     devralınır — yoksa bir kaza bütün sonraki durdurmaları kilitler.
     """
     lock = session / ".stop.lock"
+    if not session.is_dir():
+        return None          # klasör yok: kilitlenecek bir şey de yok, engelleme
     try:
         fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
@@ -1437,12 +1465,27 @@ def cmd_stop(reason: str | None = None) -> None:
     if st is None:
         die("Aktif kayıt yok.")
     session = Path(st["session_dir"])
+    # KLASÖR YOKSA DA DURDUR. Kullanıcı klasörü taşımış/çöpe atmış olabilir;
+    # ffmpeg aynı inode'a yazmaya devam eder ve kayıt kendiliğinden hiç bitmez.
+    # Durdurmanın klasöre ihtiyacı yok: öldürülecek pid'ler durum dosyasında.
+    gone = not session.is_dir()
+    if gone:
+        E.log_global(meetings_dir(cfg), "durdurma.klasorsuz", session=session.name,
+                     yol=str(session), istek=reason)
     tee = _Tee(session / "stop.log", sys.stdout)
     try:
         with contextlib.redirect_stdout(tee), contextlib.redirect_stderr(tee):
             print(f"\n=== meet stop · {dt.datetime.now():%Y-%m-%d %H:%M:%S} ===")
             print(f"istek: {reason or 'belirtilmedi'}")
             print(f"çağıran: {_caller()}")
+            if gone:
+                print(f"  ⚠ TOPLANTI KLASÖRÜ YOK: {session}\n"
+                      f"    Süreçler durduruluyor ve durum temizleniyor; "
+                      f"birleştirme ve transkript atlanacak.")
+                notify("⚠ Kayıt klasörü bulunamadı",
+                       "Kayıt durduruldu. Klasör taşınmış ya da çöp kutusuna "
+                       "atılmış olabilir — ses dosyaları orada olabilir.",
+                       subtitle=session.name, level="error")
             if (other := _claim_stop(session)) is not None:
                 print(f"  Bu toplantıyı başka bir durdurma zaten kapatıyor "
                       f"(pid {other}); bu çağrı hiçbir şey yapmadı.")
@@ -1498,6 +1541,15 @@ def _stop_body(cfg: dict, st: dict, session: Path) -> None:
                 print(f"  ⚠ çıkış '{target}' olarak geri alınamadı, {cur} kaldı")
         elif not target:
             print(f"  ⚠ çıkış geri alınamadı: {why}")
+
+    if not session.is_dir():
+        # Süreçler öldü, durum temizlendi, çıkış cihazı geri alındı — asıl iş
+        # buydu. Birleştirecek dosya yok; klasörü yeniden yaratmıyoruz.
+        print("\n■ KAYIT DURDU (klasör yok)\n"
+              f"  {session}\n"
+              "  Ses dosyaları taşındıysa oradadır; klasörü ~/Meetings altına "
+              "geri koyup 'meet transcribe <klasör>' ile işleyebilirsin.")
+        return
 
     _assemble_mic(session, parts)
 

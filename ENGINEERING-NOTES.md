@@ -526,6 +526,50 @@ Three things learned building it:
 - **Chase only "too fast".** "Too slow" is already caught by the existing level
   check; wiring both to the same response means two things reacting to one event.
 
+### Three bugs in a row, caught live
+
+The first failure in this project observed while it was still happening, rather
+than reconstructed afterwards. The report was "I left the meeting, the app is
+still recording, and pressing stop does nothing."
+
+What the disk said:
+
+| | |
+|---|---|
+| 16:21:12 | the watcher started a recording |
+| 16:21:53 | its folder was moved to the Trash from Finder |
+| — | ffmpeg kept writing to the same inodes; the audio went on growing **in the Trash** |
+| 16:29:03 | the watcher's stop died on the missing folder, leaving **no `stop.log` and no lock file** |
+| 16:29:31 → | the watcher skipped stopping every 28 seconds, for 25 minutes |
+| 16:42:40 | the user's menu click died the same way |
+
+The absence of `stop.log` is the whole diagnosis in one observation: the stop
+never got past its first line.
+
+Three separate faults, each one hiding the next:
+
+1. **`cmd_stop` opened its log before doing anything.** A missing folder took the
+   whole command down — before killing a single process. The log is best-effort
+   now; the stop says it can't write and carries on. It does not recreate the
+   folder, because this project already learned once not to undo what the user
+   did to their own files.
+2. **The watcher discarded the stop's exit code.** The failure above was invisible
+   until the user noticed 13 minutes later. It is checked, logged and notified now.
+3. **The "not our recording" guard had no way out.** It exists to stop the watcher
+   killing a recording it didn't start, but it cleared its own start time after
+   its failed stop while the state file survived — so it refused forever. The
+   start time was in the state file all along and is adopted from there. The ghost
+   protection stays for the case it was written for: no readable start time, no
+   decision.
+
+The underlying rule is one line: **stopping must not depend on anything that can
+fail.** Not a folder, not a log file, not an internal variable that another code
+path can clear.
+
+The meeting itself was recovered intact. Putting the folder back from the Trash
+reconnected the still-running processes to the same files, and the stop then
+merged thirty minutes of healthy audio on both channels.
+
 ### The event log, and why it took four investigations to write it
 
 Four separate diagnoses in this project ended with "the root cause could not be

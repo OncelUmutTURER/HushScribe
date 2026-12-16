@@ -18,6 +18,51 @@ default changed, the entry tells you what was measured.
 
 Nothing yet.
 
+## [1.1.1] — 2026-12-16
+
+### Fixed
+
+Caught live, while it was happening: a recording that would not stop, and a stop
+button that did nothing. Three bugs in a row, each one hiding the next.
+
+- **Stopping no longer depends on being able to write a log.** `cmd_stop` opened
+  `stop.log` in the meeting folder as its very first act. If that folder was gone
+  the open raised, and the command died before killing anything — the ffmpeg
+  processes kept recording, the state file kept saying "recording", and the menu
+  bar's Stop did nothing at all. The log is now best-effort: if it can't be
+  written the stop says so and carries on. It does **not** recreate the folder;
+  this project has already learned not to fight the user over their own files.
+- **A stop that fails is no longer silent.** The watcher threw away the exit code
+  of `meet stop`. The failed stop above went unnoticed, and the recording ran for
+  another 25 minutes. The return code is now checked, logged, and notified, and
+  the next round tries again.
+- **"This recording isn't ours" is no longer a permanent lock.** After its own
+  failed stop the watcher had cleared its internal start time while the state file
+  survived, so every round for the next 25 minutes it announced a recording it
+  "didn't start" and skipped stopping. The start time was in the state file the
+  whole time; it is now adopted from there. The ghost protection it was guarding
+  stays: if the state has no readable start time, the watcher still declines.
+- Stopping a recording whose folder has vanished now also kills the processes,
+  restores the output device, clears the state, logs `durdurma.klasorsuz`, and
+  tells you where the audio probably is.
+
+The sequence, from the event log and the files on disk: a recording started at
+16:21:12; at 16:21:53 its folder was moved to the Trash from Finder, and ffmpeg
+kept writing into the same inodes, so the audio went on growing in the Trash;
+at 16:29:03 the watcher's stop died on the missing folder, leaving neither a
+`stop.log` nor a lock file — which is how we know it never got past the first
+line; from 16:29:31 the watcher skipped stopping every 28 seconds; at 16:42:40 the
+user's menu click died the same way.
+
+The meeting was recovered intact — the folder was put back from the Trash, the
+processes were still writing to the same files, and the stop then merged 30
+minutes of healthy audio on both channels.
+
+- A regression test depended on the machine's live state: with a real pause
+  active, the watcher test never started a recording and blamed the code for it.
+  Tests must not read live state; that one now neutralises it, and the suite was
+  verified to pass both with and without a pause active.
+
 ## [1.1.0] — 2026-12-16
 
 ### Added

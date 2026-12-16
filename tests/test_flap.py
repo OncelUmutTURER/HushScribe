@@ -68,6 +68,16 @@ def main() -> int:
     N.notify = lambda *a, **k: None
     sys.modules["notify"].notify = N.notify
 
+    # TEST MAKİNENİN CANLI DURUMUNA BAĞLI OLAMAZ. Bu test bir kez, makinede
+    # gerçek bir duraklatma açıkken başarısız oldu: izleyici daha ilk turda
+    # `continue` ediyor, hiç kayıt başlamıyor ve test "kayıt açık kalmalıydı"
+    # diye kendi kodumuzu suçluyordu. Duraklatma burada susturuluyor.
+    # (audiowatch `record`'ü fonksiyon içinde import ediyor; modülün kendisini
+    # yamalamak gerekiyor.)
+    import record as RECORD
+    RECORD.snooze_info = lambda *a, **k: None
+    RECORD.clear_snooze = lambda: None
+
     ticks = {"n": 0}
 
     def should_run():

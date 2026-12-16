@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import datetime as dt
 import subprocess
 import sys
 import time
@@ -261,6 +262,20 @@ def _find_device(name: str, want_input: bool) -> int | None:
     return None
 
 
+def _state_started_at(st: dict | None) -> float | None:
+    """Durum dosyasındaki `started_at` alanını epoch saniyesine çevirir.
+
+    İzleyici kendi sayacını kaybettiğinde (kendi durdurması başarısız olmuş,
+    menüden başlatılmış, süreç yeniden başlamış) kaydın gerçek başlangıcı hâlâ
+    burada yazılı. Okunamıyorsa None döner ve karar verilmez — uydurulmuş bir
+    başlangıç saatiyle "4 saati aştı" demek kaydı yanlışlıkla kesebilirdi.
+    """
+    try:
+        return dt.datetime.fromisoformat(st["started_at"]).timestamp()
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
 def watch_loop(cfg: dict, meet: Path, should_run=None) -> None:
     """Toplantı başlayınca kaydı başlat, bitince durdur.
 
@@ -336,7 +351,8 @@ def watch_loop(cfg: dict, meet: Path, should_run=None) -> None:
     while should_run is None or should_run():
         try:
             now = time.time()
-            recording = read_state() is not None
+            st = read_state()
+            recording = st is not None
 
             if recording:
                 # BAYAT SAYAÇ TEMİZLİĞİ. `hot_since` yalnızca kaydı BİZ
@@ -433,21 +449,49 @@ def watch_loop(cfg: dict, meet: Path, should_run=None) -> None:
                 else:
                     cold_since = cold_since or now
                     if now - cold_since >= off_s:
-                        dur = now - (started_at or now)
-                        # started_at yoksa bu kaydı biz başlatmadık: durum dosyası
-                        # başka bir şey tarafından (guard rotasyonu gibi) yeniden
-                        # yazılmış olabilir. Böyle bir "hayalet" durdurma her
-                        # seferinde yeni bir transkript süreci doğuruyordu.
+                        # started_at yoksa bu kaydı BİZ başlatmadık. Eskiden
+                        # burada sadece vazgeçiliyordu ve bu KALICI BİR KİLİTTİ:
+                        # 2026-12-16'da bir durdurma sessizce başarısız olunca
+                        # (klasör çöp kutusuna taşınmıştı) izleyici kendi
+                        # sayacını sıfırladı, durum dosyası ise yerinde kaldı;
+                        # ondan sonra 28 saniyede bir "bizim başlatmadığımız bir
+                        # kayıt" deyip durdurmayı atladı ve kayıt hiç bitmedi.
+                        #
+                        # Oysa başlangıç saati DURUM DOSYASINDA yazılı. Hayalet
+                        # koruması kalsın diye uydurmuyoruz: yalnızca durumdaki
+                        # değeri benimsiyoruz ve bunu söylüyoruz.
                         if started_at is None:
-                            print(f"[{time.strftime('%H:%M:%S')}] ⚠ bizim başlatmadığımız "
-                                  f"bir kayıt durumu görüldü — durdurma atlandı", flush=True)
-                            cold_since = None
-                            time.sleep(poll)
-                            continue
+                            adopted = _state_started_at(st)
+                            if adopted is None:
+                                print(f"[{time.strftime('%H:%M:%S')}] ⚠ başlangıç saati "
+                                      f"okunamayan bir kayıt durumu — durdurma atlandı",
+                                      flush=True)
+                                cold_since = None
+                                time.sleep(poll)
+                                continue
+                            started_at = adopted
+                            print(f"[{time.strftime('%H:%M:%S')}] bizim başlatmadığımız "
+                                  f"bir kayıt sürüyor; başlangıç saati durum "
+                                  f"dosyasından alındı", flush=True)
+                        dur = now - started_at
                         print(f"[{time.strftime('%H:%M:%S')}] çıkış {off_s:.0f} sn boşta "
                               f"— kayıt durduruluyor ({dur:.0f} sn)", flush=True)
-                        subprocess.run([str(meet), "stop", "izleyici-cikis-bosta"],
-                                       capture_output=True, text=True)
+                        r = subprocess.run([str(meet), "stop", "izleyici-cikis-bosta"],
+                                           capture_output=True, text=True)
+                        # BAŞARISIZ DURDURMA SESSİZ KALMAZ. Çıkış kodu eskiden
+                        # atılıyordu; bir kez başarısız olunca kimse fark etmedi
+                        # ve kayıt 25 dakika daha sürdü.
+                        if r.returncode != 0:
+                            tail = ((r.stderr or r.stdout) or "").strip().splitlines()[-3:]
+                            print(f"  ⚠ DURDURMA BAŞARISIZ (çıkış {r.returncode}): "
+                                  f"{' | '.join(tail)[:300]}", flush=True)
+                            notify("⚠ Kayıt durdurulamadı",
+                                   "Otomatik durdurma başarısız oldu; kayıt sürüyor. "
+                                   "Menüden elle durdurmayı dene.",
+                                   level="error")
+                            cold_since = None      # tekrar denenecek
+                            time.sleep(poll)
+                            continue
                         if dur < min_len:
                             print(f"  ⚠ kayıt {dur:.0f} sn (< {min_len:.0f} sn) — "
                                   f"yanlış tetikleme olabilir", flush=True)
