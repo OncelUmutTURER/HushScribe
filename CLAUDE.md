@@ -45,8 +45,11 @@ needs diarization and is always labelled correctly.
    worse than recording too much.
 4. **During a recording, the screen belongs to the meeting.** No dialogs, no
    notification banners — both are visible in a screen share, and this was
-   reported from a live customer call. Warnings wait in the menu bar and the
-   question is asked once the recording stops.
+   reported from a live customer call. `notify()` enforces it for every caller:
+   while a recording runs, warnings queue in the meeting folder and appear behind
+   the `⚠` in the menu bar, and the queue is flushed as ordinary notifications
+   once the recording stops. Deferred, not discarded — a warning you suppress is
+   a meeting you lose later.
 5. **Nothing blocking on the UI thread.** `rumps` runs the menu on the main
    thread; one stalled subprocess there freezes the menu, and a frozen menu is a
    recording that cannot be stopped. Device queries run in the background with

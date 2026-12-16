@@ -45,6 +45,7 @@ start.log
 events.jsonl
 .events.jsonl*
 .ask.json
+.warn.jsonl
 .stop.lock
 *-transcript.md
 *-transcript.json

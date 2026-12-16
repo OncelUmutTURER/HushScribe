@@ -552,6 +552,14 @@ Worth stating plainly, because it generalises: **during a recording, the screen
 belongs to the meeting.** Anything the tool wants to say goes in the menu bar,
 which the user looks at when they choose to.
 
+That rule was first applied only to the checks written that day, which was half a
+fix: the older warnings still drew banners. It now lives in `notify()` itself, so
+every caller gets it for free — warnings queue in the meeting folder and appear
+behind the `⚠` in the menu, informational ones go to the log, and the queue is
+flushed as ordinary notifications once the recording stops. Deferred, not
+discarded, is the distinction that makes this safe: the warning that the far side
+is not being recorded has saved meetings before, and it still arrives.
+
 ### Three bugs in a row, caught live
 
 The first failure in this project observed while it was still happening, rather

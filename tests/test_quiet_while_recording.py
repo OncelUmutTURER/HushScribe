@@ -110,6 +110,49 @@ def test_real_stall_still_caught() -> bool:
     return ok
 
 
+def test_notify_deferred() -> bool:
+    """Kayıt sürerken BİLDİRİM de ekrana çıkmaz; uyarı kuyruğa yazılır.
+
+    Modalı kaldırmak yetmiyordu: macOS bildirim bannerları da ekran
+    paylaşımında karşı tarafa görünüyor. Kullanıcı bunu "bunları da menü
+    içerisine ünlem ikonu ile birlikte alalım" diye istedi.
+    """
+    import notify as NT
+    ok = True
+    tmp = Path(tempfile.mkdtemp())
+    s = tmp / "2026-12-16-1621-auto"
+    s.mkdir()
+    shown: list = []
+    real_run = NT.subprocess.run
+    NT.subprocess.run = lambda *a, **k: shown.append(a) or type("R", (), {})()
+    real_active = NT._active_session
+    try:
+        # --- kayıt SÜRERKEN ---
+        NT._active_session = lambda: s
+        NT.notify("⚠ Karşı taraf kaydedilmiyor olabilir", "BlackHole sessiz",
+                  level="error")
+        NT.notify("Mikrofon değişti", "Kayıt devam ediyor", level="info")
+        ok &= check("kayıt sürerken ekrana hiçbir bildirim gitmedi", shown, [])
+        w = NT.read_warnings(s)
+        ok &= check("uyarı kuyruğa yazıldı", len(w), 1)
+        ok &= check("bilgi seviyesi kuyruğa GİRMEZ (gürültü olmasın)",
+                    [x["level"] for x in w], ["error"])
+
+        # aynı uyarı tekrarlanırsa menüde bir kez görünür
+        NT.notify("⚠ Karşı taraf kaydedilmiyor olabilir", "yine", level="error")
+        ok &= check("aynı başlık tekrarlanmıyor", len(NT.read_warnings(s)), 1)
+
+        # --- kayıt BİTTİKTEN sonra ---
+        NT._active_session = lambda: None
+        NT.notify("Kayıt durdu", "30 dakika", level="info")
+        ok &= check("kayıt yokken bildirim ekrana gidiyor", len(shown), 1)
+    finally:
+        NT.subprocess.run = real_run
+        NT._active_session = real_active
+        shutil.rmtree(tmp, ignore_errors=True)
+    return ok
+
+
 def test_no_screen_output() -> bool:
     """Kayıt sürerken BİLDİRİM de MODAL de yok."""
     ok = True
@@ -128,6 +171,12 @@ def test_no_screen_output() -> bool:
                 drain.index("return") < drain.index("rumps.alert"), True)
     ok &= check("uyarı menüde gösteriliyor", "_refresh_ask_item" in mb, True)
     ok &= check("başlıkta ⚠ işareti var", 'warn = " ⚠"' in mb, True)
+    ok &= check("ertelenen bildirimler de menüde",
+                "_pending_warnings" in mb, True)
+    ok &= check("kayıt bitince ertelenenler gösterilip kuyruk boşalıyor",
+                "self.clear_warnings(None)" in mb, True)
+    nt = (ROOT / "src" / "notify.py").read_text(encoding="utf-8")
+    ok &= check("notify kayıt durumuna bakıyor", "_active_session()" in nt, True)
     return ok
 
 
@@ -136,6 +185,8 @@ def main() -> int:
     ok = test_rotation_not_drift()
     print("\ngerçek sapma hâlâ yakalanıyor:")
     ok &= test_real_stall_still_caught()
+    print("\nbildirimler de ertelenir:")
+    ok &= test_notify_deferred()
     print("\nkayıt sürerken ekrana çıktı yok:")
     ok &= test_no_screen_output()
     print("\nSONUÇ: " + ("hepsi geçti" if ok else "BAŞARISIZ"))

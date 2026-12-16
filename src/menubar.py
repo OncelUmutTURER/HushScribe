@@ -22,6 +22,7 @@ import rumps
 import audiodev
 import audiowatch
 import events as E
+import notify as NT
 import progress as P
 import record as R
 import update as U
@@ -119,6 +120,7 @@ class MeetingApp(rumps.App):
         self.i_ask = rumps.MenuItem("Uyarı yok")
         self._ask_sig: str = ""
         self._ask_pending: list = []
+        self._warn_pending: list = []
 
         self.menu = [
             self.i_stat_mic, self.i_stat_out,
@@ -246,7 +248,7 @@ class MeetingApp(rumps.App):
 
         # Bekleyen uyarı varsa başlıkta tek bir ⚠. Ekran paylaşımında menü
         # çubuğu görünse bile bu, müşteriye hiçbir şey anlatmaz.
-        warn = " ⚠" if self._ask_pending else ""
+        warn = " ⚠" if (self._ask_pending or self._warn_pending) else ""
         if st or prog:
             self.title = " ".join(x for x in (rec_part, prog_part) if x) + warn
         elif self.busy:
@@ -574,6 +576,32 @@ class MeetingApp(rumps.App):
                     f.unlink()
         return out
 
+    def _pending_warnings(self) -> list[tuple[Path, dict]]:
+        """Kayıt sürerken ERTELENMİŞ bildirimler.
+
+        `notify()` kayıt aktifken ekrana hiçbir şey çizmiyor; uyarı seviyesinde
+        olanları toplantı klasörüne yazıyor. Burada toplanıp menüde ⚠ olarak
+        gösteriliyorlar — "karşı taraf kaydedilmiyor olabilir" gibi gerçekten
+        önemli uyarılar böylece kaybolmuyor, sadece ekrana çıkmıyor.
+        """
+        root = meetings_dir(self.cfg)
+        if not root.exists():
+            return []
+        out: list[tuple[Path, dict]] = []
+        for d in sorted(root.iterdir(), reverse=True)[:40]:
+            if not (d / NT.WARN_NAME).is_file():
+                continue
+            out += [(d, w) for w in NT.read_warnings(d)]
+        return out
+
+    def clear_warnings(self, _) -> None:
+        for d, _w in self._warn_pending:
+            with contextlib.suppress(OSError):
+                (d / NT.WARN_NAME).unlink()
+            E.log(d, "uyari.okundu", kaynak="menu")
+        self._warn_pending = []
+        self._ask_sig = ""
+
     def _clear_ask(self, d: Path) -> None:
         with contextlib.suppress(OSError):
             (d / R.ASK_NAME).unlink()
@@ -604,9 +632,14 @@ class MeetingApp(rumps.App):
         self._ask_sig = ""
 
     def _refresh_ask_item(self) -> None:
-        """Bekleyen soruyu MENÜDE göster. Ekrana hiçbir şey çıkarmaz."""
-        pend = self._ask_pending
-        sig = "|".join(f"{d.name}:{q.get('key')}" for d, q in pend)
+        """Bekleyen soruları ve ertelenmiş uyarıları MENÜDE göster.
+
+        Ekrana hiçbir şey çizmez — kayıt sürerken tek görünür iz, menü çubuğu
+        başlığındaki ⚠ ve bu madde.
+        """
+        pend, warns = self._ask_pending, self._warn_pending
+        sig = ("|".join(f"{d.name}:{q.get('key')}" for d, q in pend) + "##"
+               + "|".join(f"{d.name}:{w.get('title')}" for d, w in warns))
         if sig == self._ask_sig:
             return
         self._ask_sig = sig
@@ -614,18 +647,35 @@ class MeetingApp(rumps.App):
             self.i_ask.clear()
         except AttributeError:
             pass
-        if not pend:
+        if not pend and not warns:
             self.i_ask.title = "Uyarı yok"
             self.i_ask.add(rumps.MenuItem("Bekleyen bir şey yok"))
             return
-        d, q = pend[0]
-        evet = {"stop": "Kaydı Durdur", "trim": "Kuyruğu Kırp"}.get(
-            q.get("action"), "Anladım")
-        self.i_ask.title = f"⚠ {q.get('title', 'Onay bekleniyor')}"
-        self.i_ask.add(rumps.MenuItem(d.name))
-        self.i_ask.add(rumps.separator)
-        self.i_ask.add(rumps.MenuItem(evet, callback=self.answer_from_menu))
-        self.i_ask.add(rumps.MenuItem("Yoksay", callback=self.dismiss_ask))
+
+        n = len(pend) + len(warns)
+        if pend:
+            d, q = pend[0]
+            evet = {"stop": "Kaydı Durdur", "trim": "Kuyruğu Kırp"}.get(
+                q.get("action"), "Anladım")
+            self.i_ask.title = (f"⚠ {q.get('title', 'Onay bekleniyor')}"
+                                + (f"  (+{n - 1})" if n > 1 else ""))
+            self.i_ask.add(rumps.MenuItem(d.name))
+            self.i_ask.add(rumps.separator)
+            self.i_ask.add(rumps.MenuItem(evet, callback=self.answer_from_menu))
+            self.i_ask.add(rumps.MenuItem("Yoksay", callback=self.dismiss_ask))
+        else:
+            self.i_ask.title = f"⚠ {warns[0][1].get('title', 'Uyarı')}" + (
+                f"  (+{n - 1})" if n > 1 else "")
+
+        if warns:
+            if pend:
+                self.i_ask.add(rumps.separator)
+            for d, w in warns[:self.MAX_LISTED]:
+                line = f"{w.get('title', '')} — {w.get('message', '')}"
+                self.i_ask.add(rumps.MenuItem(line[:110]))
+            self.i_ask.add(rumps.separator)
+            self.i_ask.add(rumps.MenuItem("Uyarıları Temizle",
+                                          callback=self.clear_warnings))
 
     def _drain_asks(self) -> None:
         """Onay sorularını göster ve cevabı uygula.
@@ -642,9 +692,25 @@ class MeetingApp(rumps.App):
         durdurulmaz ya da kırpılmaz.**
         """
         self._ask_pending = self._pending_asks()
+        self._warn_pending = self._pending_warnings()
         self._refresh_ask_item()
-        if not self._ask_pending or read_state() is not None:
+        if read_state() is not None:
             return            # kayıt sürüyor: ekrana hiçbir şey çıkarma
+
+        # Kayıt bitti: ertelenen uyarılar ŞİMDİ gösterilir ve kuyruk boşalır.
+        # Menüde kalıcı bir ⚠ bırakmak gürültü olurdu; amaç bastırmak değil,
+        # ERTELEMEKTİ.
+        if self._warn_pending:
+            for _d, w in self._warn_pending[:3]:
+                notify(w.get("title", "Uyarı"), w.get("message", ""),
+                       subtitle=w.get("subtitle", ""), level=w.get("level", "warn"))
+            if len(self._warn_pending) > 3:
+                notify("⚠ Toplantı sırasında başka uyarılar da vardı",
+                       f"{len(self._warn_pending) - 3} uyarı daha — ayrıntı: "
+                       f"meet events", level="warn")
+            self.clear_warnings(None)
+        if not self._ask_pending:
+            return
         for d, q in self._ask_pending:
             self._clear_ask(d)
             evet = {"stop": "Kaydı Durdur", "trim": "Evet, Kırp"}.get(

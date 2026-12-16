@@ -7,6 +7,7 @@ Script Editor'a bağlıdır ve sessizce bastırılabilir).
 """
 from __future__ import annotations
 
+import datetime as dt
 import json
 import shutil
 import subprocess
@@ -21,11 +22,83 @@ LEVELS = {
     "quiet": None,
 }
 
+# Kayıt sürerken ekrana çıkan bildirimlerin biriktiği dosya.
+WARN_NAME = ".warn.jsonl"
+_QUEUED = {"warn", "error"}        # bilgi/sessiz olanlar yalnızca loga gider
+
+
+def _active_session() -> Path | None:
+    """Şu an kayıt sürüyorsa toplantı klasörü, yoksa None.
+
+    Durum dosyasını okur — ucuz, ve `notify` sıcak bir yolda değil. İçeri
+    import: `common` bu modülü import etmiyor ama döngü riskini sıfırlamak için
+    yine de fonksiyon içinde.
+    """
+    try:
+        from common import read_state
+        st = read_state()
+        return Path(st["session_dir"]) if st else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _queue(session: Path, title: str, message: str, subtitle: str,
+           level: str) -> None:
+    rec = {"ts": dt.datetime.now().isoformat(timespec="seconds"), "title": title,
+           "message": message, "subtitle": subtitle, "level": level}
+    try:
+        with open(session / WARN_NAME, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def read_warnings(session: Path) -> list[dict]:
+    """Bekleyen uyarılar; aynı başlık bir kez. Bozuk satır atlanır."""
+    out: list[dict] = []
+    seen: set[str] = set()
+    try:
+        text = (session / WARN_NAME).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if rec.get("title") in seen:
+            continue
+        seen.add(rec.get("title"))
+        out.append(rec)
+    return out
+
 
 def notify(title: str, message: str, *, subtitle: str = "", level: str = "info",
            open_path: Path | str | None = None, open_url: str | None = None,
            group: str = "meeting-pipeline") -> None:
-    """Bildirim gönderir. Hiçbir koşulda çağıranı patlatmaz."""
+    """Bildirim gönderir. Hiçbir koşulda çağıranı patlatmaz.
+
+    KAYIT SÜRERKEN EKRANA HİÇBİR ŞEY ÇIKMAZ. Kullanıcı 2026-12-16'da müşteriyle
+    ekran paylaşırken bir uyarı penceresi gördü ve bildirim bannerlarının da
+    paylaşılan ekranda göründüğünü hatırlattı. Modalı kaldırmak yetmiyor;
+    banner da aynı derecede görünür.
+
+    Bu yüzden kayıt aktifken: uyarı seviyesindekiler toplantı klasöründeki
+    `.warn.jsonl` dosyasına yazılıyor ve menü çubuğunda ⚠ olarak bekliyor,
+    bilgi/sessiz olanlar yalnızca loga düşüyor. Kayıt bitince her şey normale
+    dönüyor. İçerik kaybolmuyor, yalnızca ERTELENİYOR.
+    """
+    session = _active_session()
+    if session is not None:
+        # stdout zaten guard.log / stop.log'a akıyor: iz bırakmadan bastırma.
+        print(f"  [bildirim ertelendi] {title} — {message}"
+              + (f" ({subtitle})" if subtitle else ""), flush=True)
+        if level in _QUEUED:
+            _queue(session, title, message, subtitle, level)
+        return
     try:
         if Path(_TN).exists():
             cmd = [_TN, "-title", title, "-message", message, "-group", group]

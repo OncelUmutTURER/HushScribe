@@ -18,6 +18,27 @@ default changed, the entry tells you what was measured.
 
 Nothing yet.
 
+## [1.1.3] — 2026-12-16
+
+### Changed
+
+- **Every notification now follows the "the screen belongs to the meeting" rule,
+  not just the new ones.** 1.1.2 silenced the two checks added that day, but the
+  older warnings — "the far side may not be recording", "the microphone keeps
+  dropping" — still drew banners, and a banner is as visible in a screen share as
+  a dialog. While a recording is running, `notify()` draws nothing: warnings go to
+  a queue in the meeting folder and show up in the menu bar behind the `⚠`, with
+  the title and message spelled out; informational ones are only written to the
+  log. Each title appears once however often it fires.
+
+  Nothing is discarded — it is **deferred**. When the recording stops, the queued
+  warnings are shown as normal notifications (summarised past three) and the queue
+  empties, so the `⚠` does not become permanent furniture.
+
+  Verified on a live recording: a real loopback warning and a test error were both
+  held back and queued, an informational one was dropped to the log only, and the
+  same calls produced normal banners once the recording had stopped.
+
 ## [1.1.2] — 2026-12-16
 
 ### Fixed
