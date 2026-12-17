@@ -11,7 +11,7 @@ from pathlib import Path
 
 import events as E
 from common import (find_output, fmt_ts, load_config, load_env, meetings_dir,
-                    output_path)
+                    output_path, transcript_line)
 
 
 def latest_session(cfg: dict) -> Path:
@@ -84,7 +84,13 @@ def write_transcript(session: Path, rows: list[dict], meta: dict, cfg: dict) -> 
         if spk != prev:
             md.append("")
             prev = spk
-        md.append(f"**[{fmt_ts(r['start'])}] {spk}:** {r['text']}")
+        md.append(transcript_line(r))
+
+    # Klasördeki ham yedek ÖNCEKİ çalıştırmaya ait. Yerinde kalırsa aşağıdaki terim
+    # düzeltme (ya da sonraki bir `--undo`) yeni metni eskisiyle ezer — üç toplantıda
+    # oldu. Yeni metin yazılmadan ÖNCE kenara alınıyor.
+    import fixterms
+    fixterms.retire_raw(session)
 
     path = output_path(session, "transcript.md")
     path.write_text("\n".join(md) + "\n", encoding="utf-8")
@@ -102,7 +108,6 @@ def write_transcript(session: Path, rows: list[dict], meta: dict, cfg: dict) -> 
     # Ham hali .raw.md olarak saklanır, geri alınabilir.
     if cfg.get("transcribe", {}).get("fix_terms", True):
         try:
-            import fixterms
             rules = fixterms.load_rules()
             n = fixterms.fix(session, rules) if rules else 0
             if n:

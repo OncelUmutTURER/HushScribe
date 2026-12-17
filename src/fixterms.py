@@ -14,12 +14,20 @@ konuşmayı bozuyor. `kafa` (47 kez, "Ali Bey kafa yoracak") Kafka değil · `fa
 GÜVENLİK: ham transkript `<damga>-transcript.raw.md` olarak saklanır, her değişiklik
 `<damga>-corrections.md` günlüğüne yazılır, `--undo` ile geri alınır.
 
+HAM YEDEĞİN KİME AİT OLDUĞU DOĞRULANIR. Ham yedek ancak transcript.json'daki
+satırlarla birebir aynıysa bu transkriptin hamıdır. Değilse (toplantı yeniden
+transkript edilmiş) ya da sınanamıyorsa (json yok/bozuk) transcript.md'ye
+dokunulmaz ve söylenir. Bu sınama yokken yeniden çıkarılan üç transkriptin üstüne
+eski metin yazılmıştı.
+
 Kullanım:
     fixterms.py <toplantı klasörü> [--dry-run] [--undo]
     fixterms.py --all [--dry-run]
 """
 from __future__ import annotations
 
+import datetime as dt
+import json
 import re
 import sys
 from pathlib import Path
@@ -27,7 +35,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from common import (find_output, load_config, meetings_dir,  # noqa: E402
-                    output_path, resolve_session, session_stamp)
+                    output_path, resolve_session, session_stamp,
+                    transcript_line)
 
 GLOSSARY = Path(__file__).resolve().parent.parent / "glossary.md"
 
@@ -121,10 +130,65 @@ def _paths(session: Path):
     return md, raw, logf
 
 
+def _spoken(text: str) -> list[str]:
+    """Başlık (klasör yolu, süre…) dışında kalan konuşma satırları."""
+    lines = text.splitlines()
+    first = next((i for i, l in enumerate(lines) if l.startswith("**[")), len(lines))
+    return [l for l in lines[first:] if l.strip()]
+
+
+def raw_belongs(session: Path, raw: Path) -> bool | None:
+    """Ham yedek şu anki transkriptin hamı mı? None = sınanamadı.
+
+    transcript.json'a terim düzeltmesi uygulanmıyor, yani her zaman ham metni
+    taşıyor. mtime'a BAKILMIYOR: klasör kopyalanınca ya da dosya elle açılıp
+    kaydedilince yanıltıyor.
+    """
+    js = find_output(session, "transcript.json")
+    if js is None:
+        return None
+    try:
+        rows = json.loads(js.read_text(encoding="utf-8"))["rows"]
+        want = _spoken("\n".join(transcript_line(r) for r in rows))
+        return want == _spoken(raw.read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _refuse(session: Path, raw: Path) -> bool:
+    """Ham yedek kullanılamıyorsa nedenini söyler ve True döner."""
+    belongs = raw_belongs(session, raw)
+    if belongs:
+        return False
+    why = ("başka bir çalıştırmadan kalma (transcript.json ile tutmuyor)"
+           if belongs is False else
+           "bu transkripte ait olduğu doğrulanamadı (transcript.json yok ya da okunamıyor)")
+    print(f"  ⚠ {session.name}: {raw.name} {why} — transcript.md'ye DOKUNULMADI")
+    return True
+
+
+def retire_raw(session: Path) -> None:
+    """Yeni transkript yazılmadan önce eski ham yedeği ve günlüğünü kenara alır.
+
+    Silinmez, `.superseded.md` olarak yeniden adlandırılır; o ad doluysa saat eklenir.
+    """
+    _, raw, logf = _paths(session)
+    for p in (raw, logf):
+        if not p.exists():
+            continue
+        dest = p.with_name(f"{p.stem}.superseded.md")
+        if dest.exists():
+            dest = p.with_name(
+                f"{p.stem}.{dt.datetime.now():%Y%m%d-%H%M%S-%f}.superseded.md")
+        p.rename(dest)
+
+
 def undo(session: Path) -> bool:
     md, raw, logf = _paths(session)
     if not raw.exists():
         print(f"  {session.name}: ham yedek yok, geri alınacak bir şey yok")
+        return False
+    if _refuse(session, raw):
         return False
     target = md or output_path(session, "transcript.md")
     target.write_text(raw.read_text(encoding="utf-8"), encoding="utf-8")
@@ -137,6 +201,8 @@ def undo(session: Path) -> bool:
 def fix(session: Path, rules: list[tuple[str, str]], dry: bool = False) -> int:
     md, raw, logf = _paths(session)
     if md is None:
+        return 0
+    if raw.exists() and _refuse(session, raw):
         return 0
     if raw.exists() and not dry:
         # zaten düzeltilmiş: ham hâlden yeniden uygula (kural listesi büyümüş olabilir)

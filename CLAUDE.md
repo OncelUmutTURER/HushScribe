@@ -170,7 +170,7 @@ Two file-level habits worth keeping:
 ```bash
 meet test              # the regression suite — must pass before shipping
 meet check             # installation health
-bin/_publishcheck.sh   # nothing private staged for commit
+bin/_publishcheck.sh   # nothing private staged or in unpushed commits
 bin/_release.sh 1.2.3  # VERSION + CHANGELOG + tag + release, together
 ```
 

@@ -80,6 +80,10 @@ update.cmd_version(load_config())" ;;
                     echo
                     "$PY" "$ROOT/tests/test_fixterms.py" || exit 1
                     echo
+                    "$PY" "$ROOT/tests/test_stale_raw.py" || exit 1
+                    echo
+                    "$PY" "$ROOT/tests/test_publishcheck.py" || exit 1
+                    echo
                     "$PY" "$ROOT/tests/test_split.py" || exit 1
                     echo
                     "$PY" "$ROOT/tests/test_resplit.py" || exit 1

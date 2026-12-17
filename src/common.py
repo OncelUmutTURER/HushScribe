@@ -65,6 +65,16 @@ def session_stamp(session: Path) -> str:
     return m.group(1) if m else session.name
 
 
+def transcript_line(r: dict) -> str:
+    """transcript.md'deki bir konuşma satırı.
+
+    Tek yerde duruyor çünkü fixterms aynı biçimi yeniden kurup ham yedeğin BU
+    transkripte ait olup olmadığını onunla sınıyor; iki kopya ayrışırsa her ham
+    yedek "yabancı" görünürdü.
+    """
+    return f"**[{fmt_ts(r['start'])}] {r['speaker']}:** {r['text']}"
+
+
 def output_path(session: Path, kind: str) -> Path:
     """YAZILACAK dosyanın yolu. kind: 'transcript.md' | 'transcript.json' | 'action-items.md'"""
     if kind not in LEGACY_NAMES:

@@ -18,6 +18,29 @@ default changed, the entry tells you what was measured.
 
 Nothing yet.
 
+## [1.2.1] — 2026-12-17
+
+### Fixed
+
+- **Transcribing a meeting again could put the old text back.** The term fixer
+  re-applies its corrections from `*-transcript.raw.md`, and after a second
+  transcription that file still belonged to the first one: the new
+  `transcript.md` was overwritten seconds after it was written, silently, while
+  `transcript.json` kept the new text. Measured over 129 raw files: 124 match
+  their own `transcript.json` line for line, 5 do not, and in three of those the
+  two files were written in the same second with different texts. The previous raw
+  file is now set aside as `*.superseded.md` before the new transcript is written.
+  `meet fixterms` and `--undo` use a raw file only if it matches
+  `transcript.json` line for line; otherwise they leave `transcript.md` alone and
+  say so. Already affected meetings are not changed: the correct text is in their
+  `transcript.json`, and `meet fixterms --all --dry-run` lists them.
+- **The pre-publish privacy check approved releases without looking at them.**
+  `bin/_publishcheck.sh` only scanned staged changes, and a release is always
+  committed first, so it reported "0 files, fine to publish". It now also scans
+  every commit that is not on `origin/main` yet, one by one (a secret added in
+  one commit and removed in the next is still published), including commit
+  messages. Matching ignores case, as the post-publish check already did.
+
 ## [1.2.0] — 2026-12-17
 
 Everything here came from reading the logs of the last two weeks' 40 meetings.
