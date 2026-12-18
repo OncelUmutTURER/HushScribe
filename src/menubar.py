@@ -127,6 +127,8 @@ class MeetingApp(rumps.App):
         self._ask_sig: str = ""
         self._ask_pending: list = []
         self._warn_pending: list = []
+        self._warn_resolved: list = []     # bu kayıtta verilip düzelen uyarılar
+        self._warn_dirs: list = []         # `.warn.jsonl` olan klasörler
 
         self.menu = [
             self.i_stat_mic, self.i_stat_out,
@@ -591,21 +593,42 @@ class MeetingApp(rumps.App):
         önemli uyarılar böylece kaybolmuyor, sadece ekrana çıkmıyor.
         """
         root = meetings_dir(self.cfg)
+        self._warn_dirs = []
         if not root.exists():
             return []
         out: list[tuple[Path, dict]] = []
         for d in sorted(root.iterdir(), reverse=True)[:40]:
-            if not (d / NT.WARN_NAME).is_file():
+            if not ((d / NT.WARN_NAME).is_file() or (d / NT.RESOLVED_NAME).is_file()):
                 continue
+            self._warn_dirs.append(d)
             out += [(d, w) for w in NT.read_warnings(d)]
         return out
 
+    def _resolved_warnings(self) -> list[tuple[Path, dict]]:
+        """SÜREN kaydın kendiliğinden düzelen uyarıları (guard kaldırdı).
+
+        Yalnızca süren kayıt: amaç toplantı SIRASINDA "sesim kaydediliyor mu"
+        sorusunu cevaplamak. Kayıt bitince bu bilgi menüde kalmaz; izi
+        olay günlüğünde (`uyari.cozuldu`).
+        """
+        st = read_state()
+        if not st:
+            return []
+        d = Path(st["session_dir"])
+        return [(d, w) for w in NT.read_resolved(d)]
+
     def clear_warnings(self, _) -> None:
-        for d, _w in self._warn_pending:
-            with contextlib.suppress(OSError):
-                (d / NT.WARN_NAME).unlink()
-            E.log(d, "uyari.okundu", kaynak="menu")
+        dirs = {d for d, _w in self._warn_pending} | set(self._warn_dirs)
+        for d in sorted(dirs):
+            for name in (NT.WARN_NAME, NT.RESOLVED_NAME):
+                with contextlib.suppress(OSError):
+                    (d / name).unlink()
+            # Menüden tıklanınca rumps göndereni verir; kayıt bitince
+            # boşaltılırken None gelir.
+            E.log(d, "uyari.okundu", kaynak="menu" if _ is not None else "kayit-bitti")
         self._warn_pending = []
+        self._warn_resolved = []
+        self._warn_dirs = []
         self._ask_sig = ""
 
     def _clear_ask(self, d: Path) -> None:
@@ -644,8 +667,11 @@ class MeetingApp(rumps.App):
         başlığındaki ⚠ ve bu madde.
         """
         pend, warns = self._ask_pending, self._warn_pending
+        done = self._warn_resolved
         sig = ("|".join(f"{d.name}:{q.get('key')}" for d, q in pend) + "##"
-               + "|".join(f"{d.name}:{w.get('title')}" for d, w in warns))
+               + "|".join(f"{d.name}:{w.get('title')}" for d, w in warns) + "##"
+               + "|".join(f"{d.name}:{w.get('title')}:{w.get('resolved_ts')}"
+                          for d, w in done))
         if sig == self._ask_sig:
             return
         self._ask_sig = sig
@@ -655,7 +681,12 @@ class MeetingApp(rumps.App):
             pass
         if not pend and not warns:
             self.i_ask.title = "Uyarı yok"
-            self.i_ask.add(rumps.MenuItem("Bekleyen bir şey yok"))
+            if done:
+                # Uyarı verilmişti, guard sorunun geçtiğini GÖRDÜ: kullanıcı
+                # toplantı sırasında sesinin kaydedildiğini buradan doğrular.
+                self._add_resolved_lines(done)
+            else:
+                self.i_ask.add(rumps.MenuItem("Bekleyen bir şey yok"))
             return
 
         n = len(pend) + len(warns)
@@ -679,9 +710,21 @@ class MeetingApp(rumps.App):
             for d, w in warns[:self.MAX_LISTED]:
                 line = f"{w.get('title', '')} — {w.get('message', '')}"
                 self.i_ask.add(rumps.MenuItem(line[:110]))
+            if done:
+                self.i_ask.add(rumps.separator)
+                self._add_resolved_lines(done)
             self.i_ask.add(rumps.separator)
             self.i_ask.add(rumps.MenuItem("Uyarıları Temizle",
                                           callback=self.clear_warnings))
+
+    def _add_resolved_lines(self, done: list) -> None:
+        """'✓ Mikrofon sessiz — düzeldi 14:20 (-24 dBFS)' satırları."""
+        for _d, w in done[:self.MAX_LISTED]:
+            title = str(w.get("title", "")).lstrip("⚠ ").strip()
+            when = str(w.get("resolved_ts") or "")[11:16]
+            db = w.get("seviye_db")
+            extra = f" ({db:.0f} dBFS)" if isinstance(db, (int, float)) else ""
+            self.i_ask.add(rumps.MenuItem(f"✓ {title} — düzeldi {when}{extra}"[:110]))
 
     def _drain_asks(self) -> None:
         """Onay sorularını göster ve cevabı uygula.
@@ -699,14 +742,18 @@ class MeetingApp(rumps.App):
         """
         self._ask_pending = self._pending_asks()
         self._warn_pending = self._pending_warnings()
+        self._warn_resolved = self._resolved_warnings()
         self._refresh_ask_item()
         if read_state() is not None:
             return            # kayıt sürüyor: ekrana hiçbir şey çıkarma
 
         # Kayıt bitti: ertelenen uyarılar ŞİMDİ gösterilir ve kuyruk boşalır.
         # Menüde kalıcı bir ⚠ bırakmak gürültü olurdu; amaç bastırmak değil,
-        # ERTELEMEKTİ.
-        if self._warn_pending:
+        # ERTELEMEKTİ. Kayıt sırasında kendiliğinden ÇÖZÜLEN uyarılar burada
+        # gösterilmez (`read_warnings` yalnızca etkinleri verir): toplantıdan
+        # sonra "kulaklığı çıkarıp tak" demek, düzelmiş bir sorun için yanlış
+        # alarm olurdu. İzleri olay günlüğünde (`uyari.cozuldu`).
+        if self._warn_pending or self._warn_dirs:
             for _d, w in self._warn_pending[:3]:
                 notify(w.get("title", "Uyarı"), w.get("message", ""),
                        subtitle=w.get("subtitle", ""), level=w.get("level", "warn"))

@@ -57,7 +57,9 @@ needs diarization and is always labelled correctly.
    while a recording runs, warnings queue in the meeting folder and appear behind
    the `⚠` in the menu bar, and the queue is flushed as ordinary notifications
    once the recording stops. Deferred, not discarded — a warning you suppress is
-   a meeting you lose later.
+   a meeting you lose later. A keyed warning the guard can *verify* is over
+   (`notify.resolve`) leaves the menu and shows as `✓ … düzeldi`; one it cannot
+   verify stays.
 5. **Nothing blocking on the UI thread.** `rumps` runs the menu on the main
    thread; one stalled subprocess there freezes the menu, and a frozen menu is a
    recording that cannot be stopped. Device queries run in the background with

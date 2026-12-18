@@ -210,6 +210,18 @@ guard:
   recover_mic: true
   mic_dead_db: -80
 
+  # A microphone warning given during the recording ("Mikrofon sessiz", "çok kısık",
+  # "sürekli kopuyor", the long-silence one) is taken off the menu once the
+  # microphone carries VOICE again: level >= mic_ok_db AND lag-1 correlation >=
+  # mic_ok_lag1 over the last 8 s. Not -80: that only means "not digital silence".
+  # Measured 2026-12-18: speech windows sit at -18..-30 dBFS with lag-1 0.49..0.99
+  # (1% below 0.81); the float32-as-s16 broken streams sit at -7..-15 dBFS with lag-1
+  # <= 0.051, so level alone would have cleared the warning on all five of them.
+  # "Sürekli kopuyor" clears only once the restart brake has released.
+  resolve_mic_warnings: true
+  mic_ok_db: -60
+  mic_ok_lag1: 0.3
+
   # Mikrofon dosyası saniyede DOĞRU kadar mı büyüyor. Seviye kontrolü bunu
   # göremez: 2026-12-11'de bir cihaz 40 dakika boyunca iki kat hızlı, -8 dBFS
   # seviyesinde gürültü yazdı; hem sessizlik nöbetçisi hem seviye kontrolü

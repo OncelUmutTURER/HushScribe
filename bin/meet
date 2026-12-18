@@ -122,6 +122,8 @@ update.cmd_version(load_config())" ;;
                     echo
                     "$PY" "$ROOT/tests/test_quiet_while_recording.py" || exit 1
                     echo
+                    "$PY" "$ROOT/tests/test_warning_recovery.py" || exit 1
+                    echo
                     "$PY" "$ROOT/tests/test_tidy.py" || exit 1
                     echo
                     "$PY" "$ROOT/tests/test_app.py" || exit 1

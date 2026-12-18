@@ -30,6 +30,7 @@ import audiodev
 import events as E
 from common import (FFMPEG, die, find_device, list_audio_devices, load_config,
                     meetings_dir, probe_channels, read_state, work_path, write_state)
+import notify as NT
 from notify import notify
 
 FFPROBE = "/opt/homebrew/bin/ffprobe"
@@ -646,6 +647,11 @@ def _early_check(session: Path) -> None:
     if not mic.exists() or mic.stat().st_size < 32000:
         return
     lvl = _mean_db(mic)
+    # İz: bu sonuç eskiden yalnızca `meet start`ın stdout'una gidiyordu ve
+    # otomatik kayıtta o çıktı hiçbir yere yazılmıyor — 2026-12-18'deki
+    # "Mikrofon sessiz" uyarısının neden çıktığı loglardan okunamadı.
+    E.log(session, "kayit.erken.kontrol", seviye_db=round(lvl, 1),
+          sonuc="sessiz" if lvl < -80 else "kisik" if lvl < -60 else "canli")
     if lvl < -80:
         print(f"\n  ⚠⚠ MİKROFON DİJİTAL SESSİZLİK VERİYOR ({lvl:.0f} dBFS).\n"
               "     Bluetooth kulaklıkta HFP bağlantısı kötü kurulmuş. YAP:\n"
@@ -653,11 +659,12 @@ def _early_check(session: Path) -> None:
               "       2. Kulaklığı çıkar/tak, 20 saniye bekle\n"
               "       3. Mikrofon Kontrolü ile doğrula, sonra yeniden başlat\n")
         notify("⚠ Mikrofon sessiz", "Kulaklığı çıkarıp tak, 20 sn bekle, tekrar başlat.",
-               subtitle="Bluetooth HFP bağlantısı kurulamamış", level="error")
+               subtitle="Bluetooth HFP bağlantısı kurulamamış", level="error",
+               key="mic-silent-early")
     elif lvl < -60:
         print(f"  ⚠ mikrofon çok kısık ({lvl:.0f} dBFS) — mic.wav boş çıkabilir")
         notify("⚠ Mikrofon çok kısık", f"{lvl:.0f} dBFS — sesin kaydedilmeyebilir",
-               level="warn")
+               level="warn", key="mic-quiet-early")
     else:
         print(f"  ✓ mikrofon canlı ({lvl:.0f} dBFS)")
 
@@ -715,6 +722,9 @@ def cmd_guard() -> None:
 
         # 2c) iki kanal birbirinden kopmuş mu (biri bitmiş, öteki sürüyor)
         _watch_channel_drift(cfg, st, session, stamp)
+
+        # 2d) mikrofon uyarısı verilmişti ama sesin artık kaydediliyor mu
+        _resolve_mic_warnings(cfg, st, session, stamp)
 
         # 3) loopback gerçekten ses alıyor mu
         _watch_silence(cfg, st, session, stamp)
@@ -1255,7 +1265,8 @@ def _recover_mic(cfg: dict, st: dict, session: Path, stamp: str) -> None:
                   f"kaçak döngü sayılıyor, rotasyon duraklatıldı", flush=True)
             notify("⚠ Mikrofon sürekli kopuyor",
                    "Kulaklık yerine MacBook mikrofonuna geçmeyi düşün.",
-                   subtitle=f"{window_s/60:.0f} dk içinde {burst} kopma", level="error")
+                   subtitle=f"{window_s/60:.0f} dk içinde {burst} kopma", level="error",
+                   key="mic-burst")
         return
     _WARNED.discard("mic_burst")
     if _MIC_DEAD["restarts"] >= max_restarts:
@@ -1306,7 +1317,125 @@ def _recover_mic(cfg: dict, st: dict, session: Path, stamp: str) -> None:
     if _MIC_DEAD["restarts"] >= max_restarts:
         notify("⚠ Mikrofon kopma sınırına ulaşıldı",
                "Kaydın kalanı korumasız. Kulaklık yerine MacBook mikrofonu daha güvenli.",
-               subtitle=f"{max_restarts} kez yeniden kuruldu", level="error")
+               subtitle=f"{max_restarts} kez yeniden kuruldu", level="error",
+               key="mic-restart-limit")
+
+
+# Mikrofonun SES VERDİĞİ görülünce kendiliğinden kalkan uyarılar. Hepsi aynı
+# soruyu soruyor: "sesin kaydediliyor mu?" — ses kaydediliyorsa cevap evet.
+# Burada OLMAYANLAR asla kendiliğinden kalkmaz:
+#   mic-restart-limit  "kaydın kalanı korumasız": guard artık kurtarmıyor; şu an
+#                      ses gelmesi sonradan kopunca kurtarılacağı anlamına gelmez.
+#   sys-silent-long    karşı taraf kanalı — mikrofon seviyesi onu kanıtlamaz.
+#   anahtarsız her uyarı (çıkış düzeltilemedi, loopback çalışmıyor, …).
+MIC_RECOVERABLE = ("mic-silent-early", "mic-quiet-early", "mic-silent-long")
+
+
+def _mic_burst_active(g: dict, now: float | None = None) -> bool:
+    """`_recover_mic`'in kaçak döngü freni şu an devrede mi (listeyi DEĞİŞTİRMEZ)."""
+    now = time.time() if now is None else now
+    window_s = float(g.get("restart_window_s", 300))
+    burst = int(g.get("max_restarts_per_window", 6))
+    return sum(1 for t in _MIC_DEAD["times"] if now - t < window_s) >= burst
+
+
+def _resolve_mic_warnings(cfg: dict, st: dict, session: Path, stamp: str) -> None:
+    """Mikrofon uyarısı verildiyse ve mikrofon artık SES taşıyorsa uyarıyı kaldır.
+
+    Kullanıcı 2026-12-18'de bildirdi: konuşmadığı anlarda ⚠ çıkıyor, konuşmaya
+    başlayınca gitmiyor, ve toplantı ortasında "sesim kaydedilmiyor mu"
+    şüphesini doğrulamanın yolu yok. O toplantıda (2026-12-18-1416) iki uyarı
+    vardı: kaydın 3. saniyesindeki erken kontrol ("Mikrofon sessiz", kullanıcı
+    henüz konuşmuyordu) ve kaçak döngü freni ("sürekli kopuyor"). İkisi de
+    toplantı sonuna kadar menüde kaldı, oysa mikrofon kanalında VAD 864 sn
+    konuşma buldu.
+
+    Eşik -60 dBFS (`guard.mic_ok_db`), -80 DEĞİL. -80 "dijital sessizlik değil"
+    demek; uyarıyı kaldırmak için "ses kaydediliyor" demek gerekiyor. Ölçüldü,
+    aynı toplantının mikrofon kanalı, 8 sn pencere / 4 sn adım (guard'ın
+    baktığı gibi), 549 pencere:
+        < -80 dBFS : 199  (dijital sessizlik, -97…-81)
+      -80…-60 dBFS :  32  (konuşmanın kenarı ya da cızırtı — belirsiz)
+        ≥ -60 dBFS : 318  (konuşma; zirveler -18…-30)
+    Belirsiz bandı dışarıda bırakmak bir uyarıyı birkaç saniye geç kaldırır;
+    içeri almak sesin kaydedilmediği bir anda "düzeldi" demek olabilir. Yanlış
+    güvence, uyarıdan kötüdür. -60, erken kontrolün "çok kısık" eşiğiyle aynı:
+    kaldırılan uyarının kendi koşulu artık sağlanmıyor.
+
+    Seviye TEK BAŞINA yetmez (bkz. ENGINEERING-NOTES, "A microphone can record
+    a healthy-looking level and no speech at all"): float32'yi s16 diye yazan
+    bozuk akış -7…-15 dBFS'te gürültü üretir ve her seviye kontrolünü geçer.
+    Ayırıcı, komşu örnekler arasındaki korelasyon (lag-1). Ölçüldü, 8 sn pencere:
+      2026-12-18-1416, ilk 30 dk, ≥ -60 dBFS olan 264 pencere:
+          lag-1 en düşük 0.49, %1'lik 0.81, ortanca 0.92 (konuşma)
+      onarılmadan önceki 5 bozuk mikrofon kaydı, 448'er pencere, hepsi ≥ -60:
+          lag-1 en yüksek 0.051 (gürültü)
+    Eşik 0.3 (`guard.mic_ok_lag1`) iki tarafa da geniş pay bırakıyor. Lag-1
+    kontrolü olmasaydı o beş kaydın beşi de uyarıyı "düzeldi" diye kaldırırdı.
+
+    "Sürekli kopuyor" yalnızca fren BIRAKILINCA kalkar: fren devredeyken guard
+    mikrofonu kurtarmıyor, o sırada ses gelse de kopunca kimse onarmaz.
+    """
+    g = cfg.get("guard", {})
+    if not g.get("resolve_mic_warnings", True):
+        return
+    active = {NT._key(w) for w in NT.read_warnings(session)}
+    keys = [k for k in MIC_RECOVERABLE if k in active]
+    if "mic-burst" in active and not _mic_burst_active(g):
+        keys.append("mic-burst")
+    if not keys:
+        return                        # uyarı yoksa dosya okunmaz bile
+    part = st["mic"]["part"]
+    m = _tail_voice(session / f"mic.part{part:02d}.wav", 8)
+    if m is None:
+        return
+    lvl, lag1 = m
+    ok_db = float(g.get("mic_ok_db", -60))
+    ok_lag1 = float(g.get("mic_ok_lag1", 0.3))
+    if lvl < ok_db or lag1 < ok_lag1:
+        return
+    for k in keys:
+        if NT.resolve(session, k, reason="mikrofon-ses-veriyor",
+                      seviye_db=round(lvl, 1), lag1=round(lag1, 2),
+                      esik_db=ok_db, parca=part):
+            print(f"[guard {stamp}] ✓ uyarı kalktı: {k} — mikrofon ses veriyor "
+                  f"({lvl:.0f} dBFS, lag-1 {lag1:.2f}, parça {part})", flush=True)
+            if k == "mic-silent-long":
+                _WARNED.discard("mic")    # sorun dönerse yeniden uyarabilsin
+                _SILENT_STREAK["mic"] = 0
+
+
+def _tail_voice(wav: Path, seconds: float, sr: int = 16000) -> tuple[float, float] | None:
+    """Büyüyen WAV'ın son N saniyesi: (RMS dBFS, lag-1 korelasyonu).
+
+    lag-1 = Σ x[i]·x[i-1] / Σ x[i]². Konuşma ~0.9, beyaz gürültü ~0.
+    `_tail_rms_db` ile aynı okuma; yalnızca bir uyarı bekliyorken çağrılır.
+    """
+    import struct
+    want = int(seconds * sr) * 2
+    try:
+        size = wav.stat().st_size
+        if size < 44 + want // 4:
+            return None
+        with open(wav, "rb") as fh:
+            fh.seek(max(44, size - want))
+            raw = fh.read()
+    except OSError:
+        return None
+    n = len(raw) // 2
+    if n < sr:
+        return None
+    vals = struct.unpack(f"<{n}h", raw[:n * 2])
+    energy = cross = 0.0
+    prev = 0
+    for v in vals:
+        energy += v * v
+        cross += v * prev
+        prev = v
+    if energy <= 0:
+        return -180.0, 0.0
+    rms = (energy / n) ** 0.5 / 32768.0
+    return 20 * __import__("math").log10(max(rms, 1e-9)), cross / energy
 
 
 def _tail_rms_db(wav: Path, seconds: float, sr: int = 16000) -> float | None:
@@ -1379,6 +1508,8 @@ def _watch_silence(cfg: dict, st: dict, session: Path, stamp: str) -> None:
          "Bluetooth kulaklıkta HFP bağlantısı kopmuş olabilir; kulaklığı çıkarıp tak."),
     ]
     for key, wav, precondition, label, hint in checks:
+        # Uyarı anahtarı: ikisinin başlığı aynı ("⚠ Kayıt sorunu"), anahtar
+        # olmadan menüde biri ötekini gizliyordu.
         lvl = _tail_rms_db(wav, 20)
         if lvl is None or not precondition:
             continue
@@ -1390,7 +1521,7 @@ def _watch_silence(cfg: dict, st: dict, session: Path, stamp: str) -> None:
                 print(f"[guard {stamp}] ⚠ {label} — {mins:.0f} dakikadır sessiz "
                       f"({lvl:.0f} dBFS)\n         {hint}", flush=True)
                 notify("⚠ Kayıt sorunu", hint, subtitle=f"{label} ({mins:.0f} dk)",
-                       level="error", open_path=session)
+                       level="error", open_path=session, key=f"{key}-silent-long")
         else:
             _SILENT_STREAK[key] = 0
 

@@ -674,6 +674,41 @@ flushed as ordinary notifications once the recording stops. Deferred, not
 discarded, is the distinction that makes this safe: the warning that the far side
 is not being recorded has saved meetings before, and it still arrives.
 
+### A warning that cannot clear is a warning you stop believing
+
+Deferring warnings to the menu (above) had a second half nobody wrote: a
+deferred warning stayed until the recording ended, even after the problem had
+gone. The user reported it on 2026-12-18: *"konuşmadığım durumlarda ünlem
+çıkıyor ama konuşmaya başladığımda bu uyarı gitmiyor… sesim kaydedilmiyor mu
+şüphesi doğuruyor ve doğrulama şansım olmuyor."* In that meeting
+(2026-12-18-1416) the start-up check fired at second 3 because the Bluetooth
+headset delivers digital silence while you listen, and the restart brake fired
+later; both stayed up for 40 minutes while VAD found 864 s of speech on the
+microphone channel.
+
+The guard now takes a microphone warning down when the microphone carries
+voice. What "voice" means is the whole design, because clearing a warning while
+nothing is recorded would be false reassurance:
+
+| 8 s windows | level | lag-1 correlation |
+|---|---|---|
+| 2026-12-18-1416, all 549 per part | < −80: 199 · −80…−60: 32 · ≥ −60: 318 | — |
+| same, first 30 min, the 264 ≥ −60 | speech peaks −18…−30 | min 0.49, 1st pct 0.81, median 0.92 |
+| five float32-as-s16 recordings, 448 each | all ≥ −60 (median −7…−15) | max 0.051 |
+
+−80 (the guard's "not dead" threshold) is wrong for this: it only says "not
+digital silence". −60 drops the ambiguous band. And level alone is wrong too —
+the broken float32 streams would have cleared every warning. Lag-1 ≥ 0.3
+separates them with room on both sides.
+
+Rules that came out of writing the negative tests first: a warning without a key
+never clears; "kopma sınırına ulaşıldı" never clears (the guard has stopped
+protecting the rest of the recording, a voice now says nothing about later);
+"sürekli kopuyor" waits for the brake to release; a warning that comes back is
+shown again. Clearings are written to a separate file so that a menu bar still
+running the previous version, which reads every line of `.warn.jsonl` as a
+warning, does not show them as an untitled `⚠`.
+
 ### Three bugs in a row, caught live
 
 The first failure in this project observed while it was still happening, rather

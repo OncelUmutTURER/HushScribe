@@ -16,6 +16,37 @@ default changed, the entry tells you what was measured.
 
 ## [Unreleased]
 
+## [1.3.2] — 2026-12-18
+
+### Fixed
+
+- **A microphone warning now leaves the menu once your voice is being recorded
+  again.** Before, a `⚠` given while you were only listening (the start-up check
+  at second 3, or the restart brake) stayed until the recording ended, and there
+  was no way to tell mid-meeting whether your voice was being recorded. The guard
+  now takes "Mikrofon sessiz", "Mikrofon çok kısık", "Mikrofon sürekli kopuyor"
+  and the long microphone silence warning off the menu as soon as the last 8 s of
+  the microphone carry voice, and the menu shows `✓ Mikrofon sessiz — düzeldi
+  14:19 (-24 dBFS)` instead. Replayed on the 2026-12-18 14:16 meeting, the
+  start-up warning would have cleared at 14:18:55, the first time you spoke.
+- "Voice" is measured, not assumed: level ≥ −60 dBFS **and** lag-1 correlation
+  ≥ 0.3. Level alone is not enough: the five float32-as-s16 broken recordings sit
+  at −7…−15 dBFS but have lag-1 ≤ 0.051, while speech in the 14:16 meeting has
+  0.49…0.99. Without the second test all five would have cleared the warning.
+- What never clears on its own: "kopma sınırına ulaşıldı" (the guard has stopped
+  recovering), anything about the far-side channel, and every warning without a
+  key. "Sürekli kopuyor" waits until the restart brake has released. A cleared
+  warning that comes back is shown again. A cleared warning is not flushed as a
+  notification after the meeting either.
+- The two "⚠ Kayıt sorunu" warnings (far side silent, your microphone silent)
+  had the same title, so one hid the other in the menu. They are now separate.
+- Trace: the start-up microphone check writes `kayit.erken.kontrol` to the event
+  log (its result used to go only to a stdout nobody kept), every deferred warning
+  writes `uyari.ertelendi`, and every cleared one `uyari.cozuldu` with the level
+  and correlation that cleared it. Clearings go to their own file,
+  `.warn.resolved.jsonl`, so a menu bar still running the old code is not
+  confused by them.
+
 ### Changed
 
 - The README opens with the HushScribe icon.
