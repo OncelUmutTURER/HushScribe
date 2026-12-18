@@ -16,6 +16,10 @@ default changed, the entry tells you what was measured.
 
 ## [Unreleased]
 
+### Changed
+
+- The README opens with the HushScribe icon.
+
 ## [1.3.1] — 2026-12-18
 
 ### Added

@@ -1,4 +1,8 @@
-# HushScribe
+<p align="center">
+  <img src="assets/app-icon.png" width="180" alt="HushScribe icon">
+</p>
+
+<h1 align="center">HushScribe</h1>
 
 > The repository was called `MacOS-MeetingRecorder` before. Old clones keep working:
 > GitHub redirects `git pull` and the release check to the new name.
