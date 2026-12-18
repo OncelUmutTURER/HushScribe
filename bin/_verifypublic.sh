@@ -7,7 +7,7 @@
 # ama geçmişte duruyor olabilir.
 set -uo pipefail
 export PATH=/opt/homebrew/bin:/usr/bin:/bin:$PATH
-REPO_URL="${1:-https://github.com/OncelUmutTURER/MacOS-MeetingRecorder.git}"
+REPO_URL="${1:-https://github.com/OncelUmutTURER/HushScribe.git}"
 PAT_FILE="$(cd "$(dirname "$0")/.." && pwd)/.publishcheck-patterns"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT

@@ -312,5 +312,5 @@ actions:
 # (an IP address and a user agent). Set enabled: false and no request is made.
 updates:
   enabled: true
-  repo: "OncelUmutTURER/MacOS-MeetingRecorder"
+  repo: "OncelUmutTURER/HushScribe"
   check_interval_h: 24      # never goes to the network more often than this

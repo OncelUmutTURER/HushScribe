@@ -13,7 +13,8 @@ purpose: everything in them is specific to one machine or one company.
 Things that live on the machine and **not** in this repo, so a fresh clone needs
 them created: `.env` (the Hugging Face token), `config.yaml` (from
 `config.example.yaml`), `glossary.md` (from `glossary.example.md`), the `venv`,
-the `~/.local/bin/meet` symlink, the launchd agent, and the assistant skill that
+the `~/.local/bin/meet` symlink, the launchd agent, the optional
+`HushScribe.app` (`meet install-app`), and the assistant skill that
 writes action items. `meet check` tells you which of these is missing.
 
 ---

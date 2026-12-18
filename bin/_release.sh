@@ -10,7 +10,7 @@
 set -uo pipefail
 cd "$(cd "$(dirname "$0")/.." && pwd)"
 export PATH=/opt/homebrew/bin:/usr/bin:/bin:$PATH
-REPO=OncelUmutTURER/MacOS-MeetingRecorder
+REPO=OncelUmutTURER/HushScribe
 V="${1:-}"
 
 [ -n "$V" ] || { echo "kullanım: bin/_release.sh <sürüm>   (örn: 1.0.1)"; exit 1; }

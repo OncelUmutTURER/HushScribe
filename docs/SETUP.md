@@ -245,7 +245,16 @@ to step 2 and check the application's speaker setting.
 ```bash
 ln -s "$PWD/bin/meet" ~/.local/bin/meet   # put `meet` on your PATH
 meet install-agent                        # menu bar app at login
+meet install-app                          # "HushScribe" icon in Applications
 ```
+
+`meet install-app` puts a small app in `/Applications` (or `~/Applications` if that
+is not writable). Clicking it starts the menu bar if it is closed and restarts it
+if it is open, through the launch agent, so the microphone permission stays where it
+is. While a recording runs it leaves an open menu bar alone; what it did goes to
+`~/Library/Logs/meeting-pipeline-menubar.log`. The app holds no paths, so moving the
+project folder does not break it. Without the app, the same restart from Terminal:
+`launchctl kickstart -k gui/$(id -u)/com.meeting-pipeline.menubar`.
 
 `meet uninstall-agent` removes it. The launch agent is a normal LaunchAgent plist under
 `~/Library/LaunchAgents/`, with absolute paths — if you move the project folder, use

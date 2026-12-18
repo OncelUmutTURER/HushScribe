@@ -24,6 +24,7 @@
 #   meet menubar              menü çubuğu uygulamasını başlat
 #   meet install-agent        menü çubuğu her açılışta otomatik gelsin
 #   meet uninstall-agent      otomatik başlatmayı kaldır
+#   meet install-app          Applications'a simge koy: menü çubuğunu (yeniden) başlatır
 #   meet version              sürümü göster ve yeni yayın var mı bak (indirmez)
 #   meet check                kurulumu baştan sona doğrula (14 kontrol)
 #   meet test                 jargon/prompt sızıntısı regresyon testi
@@ -123,6 +124,8 @@ update.cmd_version(load_config())" ;;
                     echo
                     "$PY" "$ROOT/tests/test_tidy.py" || exit 1
                     echo
+                    "$PY" "$ROOT/tests/test_app.py" || exit 1
+                    echo
                     exec "$PY" "$ROOT/tests/test_langprior.py" ;;
   inspect)          exec "$ROOT/bin/inspect.sh" "$@" ;;
   pending)          exec "$ROOT/bin/pending.sh" "$@" ;;
@@ -137,6 +140,7 @@ update.cmd_version(load_config())" ;;
   menubar)          exec "$PY" "$ROOT/src/menubar.py" "$@" ;;
   install-agent)    exec "$PY" "$ROOT/src/agent.py" install ;;
   uninstall-agent)  exec "$PY" "$ROOT/src/agent.py" uninstall ;;
+  install-app)      exec "$PY" "$ROOT/src/agent.py" install-app ;;
   help|--help|-h)
     # Baştaki yorum bloğunu olduğu gibi bas — sabit satır aralığı kullanma,
     # komut eklenince yardım sessizce eksik kalıyor.

@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parent.parent
 VERSION_FILE = ROOT / "VERSION"
 CACHE = ROOT / ".update-check.json"
 TIMEOUT_S = 5
-UA = "meeting-pipeline-update-check"
+UA = "HushScribe-update-check"
 
 
 def current_version() -> str:
@@ -136,7 +136,7 @@ def update_command() -> str:
 
 def cmd_version(cfg: dict, force: bool = True) -> None:
     cur = current_version()
-    print(f"meeting-pipeline {cur}")
+    print(f"HushScribe {cur}")
     u = cfg.get("updates") or {}
     if not u.get("enabled", True):
         print("  güncelleme kontrolü kapalı (config: updates.enabled)")

@@ -16,7 +16,31 @@ default changed, the entry tells you what was measured.
 
 ## [Unreleased]
 
-Nothing yet.
+## [1.3.1] — 2026-12-18
+
+### Added
+
+- **The app has a name: HushScribe.** The menu shows it, with its icon, on the
+  version line (`HushScribe 1.3.1`). The icon is the project owner's design, fitted to the macOS
+  icon grid by `bin/_make_icon.py`.
+- **`meet install-app`: a "HushScribe" icon in Applications.** Clicking it
+  starts the menu bar if it is closed and restarts it if it is open — until now
+  that took a `launchctl` command. It goes through the launch agent instead of
+  starting Python itself, so the microphone permission stays with the menu bar as
+  it is today. It does **not** restart an open menu bar while a recording runs (the
+  restarted watcher would not own that recording and would skip the automatic
+  stop); it does start a closed one, which brings the stop button back. It draws
+  nothing on screen during a recording and logs what it did to
+  `~/Library/Logs/meeting-pipeline-menubar.log`. The app holds no project path, so
+  `relocate.sh` needs no change.
+
+### Changed
+
+- **The GitHub repository is now `OncelUmutTURER/HushScribe`** (was
+  `MacOS-MeetingRecorder`). Existing clones need nothing: GitHub redirects git and
+  the release check to the new name. To point a clone at it directly:
+  `git remote set-url origin https://github.com/OncelUmutTURER/HushScribe.git`.
+  Your local folder name does not matter.
 
 ## [1.3.0] — 2026-12-18
 

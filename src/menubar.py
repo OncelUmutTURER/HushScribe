@@ -35,6 +35,7 @@ MEET = str(ROOT / "bin" / "meet")
 LOCK = ROOT / ".menubar.lock"
 
 IDLE, REC = "○", "●"
+APP_TITLE = "HushScribe"   # uygulamanın adı (2026-12-18); Applications'taki simgeyle aynı
 # İşlem sürerken dönen çeyrek daireler; yüzde bilinmiyorsa canlılık göstergesi olur.
 SPIN = ["◜", "◝", "◞", "◟"]
 LANGS = [("Otomatik algıla", "auto"), ("Türkçe", "tr"), ("İngilizce", "en")]
@@ -109,8 +110,13 @@ class MeetingApp(rumps.App):
         self._proc_index: dict[str, Path] = {}
         self._proc_sig: str = ""
         self.i_folder = rumps.MenuItem("Meetings Klasörünü Aç", callback=self.open_folder)
-        self.i_update = rumps.MenuItem(f"Sürüm {U.current_version()}",
-                                       callback=self.check_update)
+        # Uygulamanın adı ve simgesi sürüm satırında (kullanıcı, 2026-12-18).
+        # Simge dosyası yoksa yalnızca yazı — menü bunun için açılmamazlık etmesin.
+        icon = ROOT / "assets" / "hushscribe-menu.png"
+        self.i_update = rumps.MenuItem(f"{APP_TITLE} {U.current_version()}",
+                                       callback=self.check_update,
+                                       icon=str(icon) if icon.exists() else None,
+                                       dimensions=[18, 18], template=False)
         self.i_stat_mic = rumps.MenuItem("")
         self.i_stat_out = rumps.MenuItem("")
         # Kayıt SÜRERKEN ekrana hiçbir pencere ya da bildirim çıkmaz; uyarı
@@ -443,7 +449,7 @@ class MeetingApp(rumps.App):
         if info and info.get("newer"):
             self.i_update.title = f"▸ Yeni Sürüm Var: {info['version']}"
         else:
-            self.i_update.title = f"Sürüm {U.current_version()}"
+            self.i_update.title = f"{APP_TITLE} {U.current_version()}"
 
     def check_update(self, _) -> None:
         """Elle kontrol. Kurulumu YAPMAZ — komutu panoya koyar.

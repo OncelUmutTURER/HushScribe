@@ -1,4 +1,7 @@
-# meeting-pipeline
+# HushScribe
+
+> The repository was called `MacOS-MeetingRecorder` before. Old clones keep working:
+> GitHub redirects `git pull` and the release check to the new name.
 
 Local meeting recorder, transcriber and note generator for macOS. Records **you and
 the other side as two separate channels**, transcribes both on your own machine, works
@@ -83,8 +86,8 @@ Everything above is free. There is no paid tier of anything in this project.
 ## Install
 
 ```bash
-git clone https://github.com/OncelUmutTURER/MacOS-MeetingRecorder.git meeting-pipeline
-cd meeting-pipeline
+git clone https://github.com/OncelUmutTURER/HushScribe.git
+cd HushScribe
 
 brew install blackhole-2ch ffmpeg switchaudio-osx terminal-notifier
 python3.12 -m venv venv
@@ -114,6 +117,7 @@ Optionally put `meet` on your PATH and start the menu bar app at login:
 ```bash
 ln -s "$PWD/bin/meet" ~/.local/bin/meet
 meet install-agent
+meet install-app      # "HushScribe" in Applications: click to (re)start the menu bar
 ```
 
 ---
@@ -212,7 +216,7 @@ newer release exists; clicking it opens the release notes and copies the update 
 **It never downloads or installs anything.** Installation is `git clone`, so updating is:
 
 ```bash
-cd meeting-pipeline && git pull && ./venv/bin/pip install -q -r requirements.txt && ./bin/meet check
+cd HushScribe && git pull && ./venv/bin/pip install -q -r requirements.txt && ./bin/meet check
 ```
 
 That is deliberate. A recording tool that rewrites its own code in the background can do
