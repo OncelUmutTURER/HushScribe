@@ -29,10 +29,12 @@ def epoch(log: Path):
 
 def check(d: Path) -> bool:
     mic = d / "mic.wav"
-    parts = sorted(d.glob("mic.part*.wav"))
+    # Toplanmış klasörde parçalar ve loglar `_work/` içinde (src/tidy.py).
+    w = d / "_work" if (d / "_work").is_dir() else d
+    parts = sorted(w.glob("mic.part*.wav")) or sorted(d.glob("mic.part*.wav"))
     if not mic.exists() or not parts:
         return True
-    ref = epoch(d / "sys.ffmpeg.log")
+    ref = epoch(w / "sys.ffmpeg.log") or epoch(d / "sys.ffmpeg.log")
     a, sr = sf.read(str(mic), dtype="float32", always_2d=True)
     full = a.mean(axis=1)
 
@@ -45,7 +47,7 @@ def check(d: Path) -> bool:
         if plvl < -80:
             print(f"  {p.name:<18} {len(pm)/psr:6.1f} sn  {plvl:6.1f} dB  (zaten sessiz, atlandı)")
             continue
-        pe = epoch(d / (p.stem + ".log"))
+        pe = epoch(p.with_suffix(".log"))
         if pe is None or ref is None:
             print(f"  {p.name:<18} epoch okunamadı, atlandı")
             continue

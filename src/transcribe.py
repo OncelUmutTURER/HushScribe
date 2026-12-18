@@ -15,6 +15,8 @@ from pathlib import Path
 
 import numpy as np
 
+from common import work_path
+
 SR = 16000
 
 
@@ -241,7 +243,7 @@ def _marker_languages(session: Path | None, chunks: list[tuple[float, float]]) -
     out: list[str | None] = [None] * len(chunks)
     if session is None:
         return out
-    f = session / "lang_markers.json"
+    f = work_path(session, "lang_markers.json")
     if not f.exists():
         return out
     try:

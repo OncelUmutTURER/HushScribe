@@ -52,6 +52,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import events as E  # noqa: E402
+from common import work_path  # noqa: E402
 
 ORIGINAL = "mic.f32-as-s16.wav"
 MARKER = "mic.repair.json"
@@ -111,7 +112,9 @@ def measure(session: Path, every_s: int = 15) -> dict:
     """Onarım kararının bütün girdileri. Hiçbir şey yazmaz."""
     mic, sysw = session / "mic.wav", session / "sys.wav"
     out: dict = {"session": session.name, "repairable": False}
-    if (session / ORIGINAL).exists() or (session / MARKER).exists():
+    # Toplanmış klasörde ikisi de `_work/` içinde. Yalnızca köke bakmak onarılmış
+    # bir kaydı İKİNCİ KEZ "onarır" ve orijinalin üstüne yazardı.
+    if work_path(session, ORIGINAL).exists() or work_path(session, MARKER).exists():
         out["reason"] = "zaten onarılmış (orijinal yerinde duruyor)"
         return out
     lay, slay = _wav_layout(mic), _wav_layout(sysw)
@@ -196,9 +199,9 @@ def repair(session: Path, m: dict) -> Path:
             x = raw[i:i + step].view("<f4")
             x = np.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0)
             w.writeframes((np.clip(x, -1.0, 1.0) * 32767).round().astype("<i2").tobytes())
-    os.replace(mic, session / ORIGINAL)          # silme yok: yeniden adlandır
+    os.replace(mic, work_path(session, ORIGINAL))   # silme yok: yeniden adlandır
     os.replace(tmp, mic)
-    (session / MARKER).write_text(json.dumps({
+    work_path(session, MARKER).write_text(json.dumps({
         "reason": "mikrofon float32 gönderdi, ffmpeg s16 diye yazdı",
         "original": ORIGINAL, "log_bytes_per_sample": 4, "measure": m,
     }, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -233,7 +236,7 @@ def main() -> int:
             lay, slay = _wav_layout(d / "mic.wav"), _wav_layout(d / "sys.wav")
             if not lay or not slay or not slay[2]:
                 continue
-            if lay[2] / slay[2] < 1.6 and not (d / MARKER).exists():
+            if lay[2] / slay[2] < 1.6 and not work_path(d, MARKER).exists():
                 continue                          # hızlı ön eleme
             m = measure(d)
             found += 1

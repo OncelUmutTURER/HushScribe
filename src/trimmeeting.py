@@ -36,7 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from common import FFMPEG, find_output, fmt_ts, load_config  # noqa: E402
+from common import FFMPEG, find_output, fmt_ts, load_config, work_glob  # noqa: E402
 from common import resolve_session  # noqa: E402
 from splitmeeting import (_meta_for, _wav_duration, load_rows,  # noqa: E402
                           parse_time)
@@ -170,8 +170,9 @@ def trim(session: Path, start: float = 0.0, end: float | None = None,
                            "to_s": round(end, 2) if end is not None else None}
         # fixterms ham hâlden yeniden uyguluyor: eski ham dosya kalırsa kırpılmış
         # metnin üstüne eski uzun metni geri yazar.
+        # Kök VE `_work/`: toplanmış klasörde ham yedek orada duruyor.
         for pat in ("*-transcript.raw.md", "*-corrections.md"):
-            for f in session.glob(pat):
+            for f in work_glob(session, pat):
                 f.unlink()
         pipeline.write_transcript(session, rows_out, meta, cfg)
         print(f"  ✓ transkript yeniden yazıldı ({len(rows_out)} satır)")
@@ -181,6 +182,9 @@ def trim(session: Path, start: float = 0.0, end: float | None = None,
                   f"{old.stem}.superseded.md olarak kenara alındı")
             print("    yeni rapor bekleyenler listesinde üretilecek")
 
+    # Kenara alınan rapor köke düştü: topla (silmez, `_work/` içine taşır).
+    import pipeline
+    pipeline._tidy(session, cfg)
     print("\nBitti. Doğrulamak için:  meet inspect \"%s\"" % session)
     return 0
 

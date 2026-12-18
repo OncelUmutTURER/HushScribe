@@ -96,6 +96,72 @@ def has_output(session: Path, kind: str) -> bool:
     return find_output(session, kind) is not None
 
 
+# ==========================================================================
+# Çalışma dosyaları: `_work/` alt klasörü
+# ==========================================================================
+# Biten bir toplantının klasöründe okuyanın işine yarayan beş dosya var:
+# `mic.wav`, `sys.wav`, `<damga>-transcript.md/.json`, `<damga>-action-items.md`.
+# Gerisi (loglar, kanal transkriptleri, haritalar, parça logları, ham yedekler)
+# teşhis ve yeniden işleme içindir (2026-12-17-1930-auto: 31 dosyanın 26'sı).
+# Kullanıcının ilk listesi transcript.md'yi saymıyordu; kalıyor, çünkü
+# meeting-actions skill'i raporu ondan yazıyor ve paylaşılan dosya o.
+# Kullanıcı (2026-12-18): "diğerleri clutter oluyor biten bir toplantı için".
+#
+# Kayıt ve transkript sürerken her şey kök klasöre yazılır — kayıt yoluna
+# dokunulmadı. Transkript bitince `tidy.tidy()` bilinen çalışma dosyalarını
+# `_work/` içine TAŞIR (silmez). O andan sonra bu dosyaları okuyan ve yazan
+# her kod `work_path()` kullanır: dosya neredeyse orayı, yoksa `_work/` varsa
+# oraya, yoksa kökü verir. Böylece toplanmış ve toplanmamış klasörler (244
+# eski klasör) aynı kodla okunur.
+#
+# YALNIZCA BİLİNEN ADLAR taşınır. Kullanıcının klasöre koyduğu bir dosya
+# (`Attendees.png`, elle adlandırılmış bir kopya) asla taşınmaz.
+
+WORK_DIR = "_work"
+
+WORK_NAMES = frozenset({
+    "process.log", "start.log", "stop.log", "guard.log", "sys.ffmpeg.log",
+    "events.jsonl", "events.jsonl.1",
+    "mic.parts.json", "timeline.json", "lang_markers.json",
+    "mic.transcript.json", "sys.transcript.json", "sys.diarization.json",
+    "mic.repair.json", "mic.f32-as-s16.wav",
+    "SOURCE.md",
+})
+_WORK_RE = re.compile(r"^mic\.part\d+\.(log|wav)$|\.superseded\.md$")
+
+
+def is_work_file(session: Path, name: str) -> bool:
+    """Bu ad pipeline'ın kendi yazdığı bir çalışma dosyası mı?"""
+    if name in WORK_NAMES or _WORK_RE.search(name):
+        return True
+    stamp = session_stamp(session)
+    return name in (f"{stamp}-transcript.raw.md", f"{stamp}-corrections.md")
+
+
+def work_path(session: Path, name: str) -> Path:
+    """Bir çalışma dosyasının yolu — OKUMAK ve YAZMAK için aynı.
+
+    Dosya `_work/` içindeyse orası, kökteyse kök (toplanmamış klasör ya da
+    kayıt sürüyor). Hiçbirinde yoksa: `_work/` varsa oraya, yoksa köke yazılır.
+    """
+    w = session / WORK_DIR / name
+    if w.exists():
+        return w
+    r = session / name
+    if r.exists():
+        return r
+    return w if (session / WORK_DIR).is_dir() else r
+
+
+def work_glob(session: Path, pattern: str) -> list[Path]:
+    """Kökte VE `_work/` içinde desene uyan dosyalar (ikisi birden olabilir)."""
+    out = list(session.glob(pattern))
+    w = session / WORK_DIR
+    if w.is_dir():
+        out += list(w.glob(pattern))
+    return [p for p in out if p.is_file()]
+
+
 def looks_like_session(p: Path) -> bool:
     """Bu klasör bir toplantı kaydı mı?
 

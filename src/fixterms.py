@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from common import (find_output, load_config, meetings_dir,  # noqa: E402
                     output_path, resolve_session, session_stamp,
-                    transcript_line)
+                    transcript_line, WORK_DIR, work_path)
 
 GLOSSARY = Path(__file__).resolve().parent.parent / "glossary.md"
 
@@ -125,8 +125,9 @@ def apply_rules(text: str, rules: list[tuple[str, str]]) -> tuple[str, list[tupl
 def _paths(session: Path):
     stamp = session_stamp(session)
     md = find_output(session, "transcript.md")
-    raw = session / f"{stamp}-transcript.raw.md"
-    logf = session / f"{stamp}-corrections.md"
+    # Toplanmış klasörde ikisi de `_work/` içinde (common.work_path).
+    raw = work_path(session, f"{stamp}-transcript.raw.md")
+    logf = work_path(session, f"{stamp}-corrections.md")
     return md, raw, logf
 
 
@@ -172,9 +173,14 @@ def retire_raw(session: Path) -> None:
 
     Silinmez, `.superseded.md` olarak yeniden adlandırılır; o ad doluysa saat eklenir.
     """
-    _, raw, logf = _paths(session)
-    for p in (raw, logf):
-        if not p.exists():
+    # İKİ KONUMA DA bakılır (kök ve `_work/`): toplama yarıda kalmışsa ya da eski
+    # sürümle çalışan bir süreç köke yazmışsa, geride kalan ham yedek bir sonraki
+    # `fix()`'te yeni metnin üstüne yazılırdı — bu dosyanın var olma sebebi o hata.
+    stamp = session_stamp(session)
+    for p in [d / f"{stamp}-{kind}.md"
+              for kind in ("transcript.raw", "corrections")
+              for d in (session, session / WORK_DIR)]:
+        if not p.is_file():
             continue
         dest = p.with_name(f"{p.stem}.superseded.md")
         if dest.exists():

@@ -134,6 +134,18 @@ get emailed around and a dozen attachments called `transcript.md` are useless.
 Write with `output_path()`, read with `find_output()`; never hardcode those
 three names.
 
+Everything else the pipeline writes into a meeting folder — logs, `events.jsonl`,
+channel transcripts, `timeline.json`, `mic.parts.json`, part logs, raw backups —
+is a **work file**. It is written next to the audio while recording and
+transcribing, and moved (not deleted) into `<meeting>/_work/` when the transcript
+is done (`src/tidy.py`, `post_process.tidy_folder`). So **read and write work
+files with `common.work_path(session, name)`**, glob with `work_glob()`, never
+`session / "guard.log"`: a tidied folder has no logs at its root, and a missed
+call site reads nothing or, worse, writes a second copy that the next reader
+ignores. Only names listed in `common.is_work_file()` are moved; a file a user put
+in the folder never is. Shell scripts use the same two-place lookup (`wp` in
+`bin/audit.sh` and `bin/inspect.sh`).
+
 ---
 
 ## Diagnosing a recording

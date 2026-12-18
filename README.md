@@ -48,8 +48,16 @@ default has a comment explaining the measurement behind it.
 ├── mic.wav / sys.wav                  the two raw channels
 ├── 2026-08-20-1430-transcript.md      merged, speaker-labelled, timestamped
 ├── 2026-08-20-1430-transcript.json    the same thing, machine-readable
-└── 2026-08-20-1430-action-items.md    summary, decisions, action items, open questions
+├── 2026-08-20-1430-action-items.md    summary, decisions, action items, open questions
+└── _work/                             logs, per-channel transcripts, timing maps
 ```
+
+While a meeting is recorded and transcribed everything is written next to the
+audio. When the transcript is done, the logs and work files are **moved** (never
+deleted) into `_work/`, so a finished folder shows only what you read and share.
+`meet events`, `meet inspect`, re-transcribing, split, trim and repair all find
+them there. Folders from before 1.3.0: `meet tidy --all --dry-run`, then
+`meet tidy --all`. To keep everything in one folder: `post_process.tidy_folder: false`.
 
 The transcript looks like this:
 
@@ -143,6 +151,7 @@ meet split [folder] --at 01:12:30    # two meetings landed in one recording
 meet trim  [folder] --suggest        # find a tail with no speech in it
 meet trim  [folder] --to 01:05:00    # cut a tail the recorder kept going into
 meet audit [--fix]        # ghost processes, leftovers, stale state
+meet tidy [folder|--all]  # move logs and work files into _work/ (--dry-run first)
 meet version              # version + new-release check (never installs anything)
 meet test                 # the regression suite
 ```

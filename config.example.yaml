@@ -189,6 +189,13 @@ post_process:
   offer_tail_trim: true
   tail_trim_min_s: 300
 
+  # After transcription, MOVE logs and work files (ffmpeg/guard logs, channel
+  # transcripts, maps, part logs, raw backups) into <meeting>/_work/, so a
+  # finished folder shows only mic.wav, sys.wav, the transcript and the report.
+  # Nothing is deleted; every tool that needs those files looks in _work/ too.
+  # Old folders: `meet tidy --all --dry-run`.
+  tidy_folder: true
+
 # Guard process: runs for the duration of each recording.
 guard:
   enabled: true

@@ -37,6 +37,8 @@ import json
 import re
 from pathlib import Path
 
+from common import work_glob, work_path
+
 PAIR_RE = re.compile(r"size=\s*(\d+)\s*KiB time=(\d+):(\d+):([\d.]+)")
 EPOCH_RE = re.compile(r"start:\s*([0-9]+\.[0-9]+)")
 WAV_HEADER = 44
@@ -98,16 +100,16 @@ def mic_parts(session: Path) -> tuple[list[tuple[float, Path]], bool]:
     kayıtta mikrofon haritası 63 dakika kaymış görünüyordu. Bu yüzden ikinci
     dönüş değeri "bu liste güvenilir mi" diyor.
     """
-    pmap = session / "mic.parts.json"
+    pmap = work_path(session, "mic.parts.json")
     if pmap.exists():
         try:
             d = json.loads(pmap.read_text(encoding="utf-8"))
-            out = [(float(p["delay_s"]), session / p["log"]) for p in d["parts"]]
-            return out, all((session / p["log"]).exists() for p in d["parts"])
+            out = [(float(p["delay_s"]), work_path(session, p["log"])) for p in d["parts"]]
+            return out, all(log.exists() for _, log in out)
         except (OSError, KeyError, ValueError, json.JSONDecodeError):
             pass
-    ref = _epoch(session / "sys.ffmpeg.log")
-    logs = sorted(session.glob("mic.part*.log"))
+    ref = _epoch(work_path(session, "sys.ffmpeg.log"))
+    logs = sorted(work_glob(session, "mic.part*.log"), key=lambda p: p.name)
     out = []
     for log in logs:
         ep = _epoch(log)
@@ -155,7 +157,7 @@ def build(session: Path, cfg: dict) -> dict[str, list[list[float]]]:
     sr = int(cfg["audio"]["work_sample_rate"])
     maps: dict[str, list[list[float]]] = {}
 
-    sysp = log_pairs(session / "sys.ffmpeg.log", sr)
+    sysp = log_pairs(work_path(session, "sys.ffmpeg.log"), sr)
     if sysp and _sane(sysp, session / "sys.wav", sr, "sys"):
         maps["sys"] = [[f, w] for f, w in _thin(sysp)]
 
@@ -164,7 +166,7 @@ def build(session: Path, cfg: dict) -> dict[str, list[list[float]]]:
     # Bunu bilmeden kurulan harita dosyayı iki kat uzun sanır — ve %80 kapsama
     # kontrolünden GEÇER, yani sessizce yanlış olurdu.
     mic_sr = sr
-    marker = session / "mic.repair.json"
+    marker = work_path(session, "mic.repair.json")
     if marker.exists():
         try:
             bps = int(json.loads(marker.read_text(encoding="utf-8"))
@@ -214,12 +216,12 @@ def save(session: Path, cfg: dict) -> dict | None:
         if len(m) > 1 and m[-1][0] > 0:
             drift[ch] = round(m[-1][1] - m[-1][0], 2)
     data = {"maps": maps, "drift_s": drift, "sample_rate": cfg["audio"]["work_sample_rate"]}
-    (session / NAME).write_text(json.dumps(data), encoding="utf-8")
+    work_path(session, NAME).write_text(json.dumps(data), encoding="utf-8")
     return data
 
 
 def load(session: Path) -> dict | None:
-    p = session / NAME
+    p = work_path(session, NAME)
     if not p.exists():
         return None
     try:

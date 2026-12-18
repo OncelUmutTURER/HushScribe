@@ -29,7 +29,7 @@ from pathlib import Path
 import audiodev
 import events as E
 from common import (FFMPEG, die, find_device, list_audio_devices, load_config,
-                    meetings_dir, probe_channels, read_state, write_state)
+                    meetings_dir, probe_channels, read_state, work_path, write_state)
 from notify import notify
 
 FFPROBE = "/opt/homebrew/bin/ffprobe"
@@ -1759,13 +1759,16 @@ def _start_transcription(session: Path) -> None:
               f"ikinci süreç başlatılmadı.")
         return
     meet = Path(__file__).resolve().parent.parent / "bin" / "meet"
-    log = open(session / "process.log", "wb")
+    # Toplanmış bir klasör yeniden transkript edilirken log `_work/` içine gider;
+    # köke yeni bir process.log açmak toplamayı bozardı.
+    plog = work_path(session, "process.log")
+    log = open(plog, "wb")
     proc = subprocess.Popen([str(meet), "transcribe", str(session)],
                             stdin=subprocess.DEVNULL,
                             stdout=log, stderr=log, start_new_session=True)
     E.log(session, "transkript.baslatildi", pid=proc.pid)
     print(f"\n  Transkript arka planda başladı (pid {proc.pid}).\n"
-          f"  İlerleme: tail -f \"{session / 'process.log'}\"")
+          f"  İlerleme: tail -f \"{plog}\"")
 
     # BAŞLADIĞINI DOĞRULA. İki toplantıda transkript hiç çıkmadı ve bunu fark
     # etmek günler sürdü; sessizce başlamayan bir süreç, hiç denenmemişten
@@ -1782,7 +1785,7 @@ def _start_transcription(session: Path) -> None:
     if rc is not None or _transcription_running(session) is None:
         tail = ""
         try:
-            tail = (session / "process.log").read_text(
+            tail = plog.read_text(
                 encoding="utf-8", errors="replace").strip().splitlines()[-3:]
             tail = " | ".join(tail)
         except OSError:

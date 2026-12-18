@@ -25,6 +25,9 @@ for a in "$@"; do case "$a" in --fix) FIX=1 ;; *) M="$a" ;; esac; done
 
 dur() { ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 "$1" 2>/dev/null || echo 0; }
 mb()  { python3 -c "import os,sys; print(f'{os.path.getsize(sys.argv[1])/1e6:.1f}')" "$1" 2>/dev/null || echo 0; }
+# Toplanmış klasörde loglar ve çalışma dosyaları `_work/` içinde (src/tidy.py).
+# wp KLASÖR/ AD → dosyanın gerçek yolu (önce _work/, sonra kök).
+wp()  { if [ -f "$1_work/$2" ]; then echo "$1_work/$2"; else echo "$1$2"; fi; }
 
 BROKEN=(); PARTS=(); JUNK=(); BIGLOG=(); OLDNAMED=(); STALESKIP=(); SPLITBAK=0
 PARTS_MB=0; JUNK_MB=0; LOG_MB=0
@@ -48,10 +51,11 @@ for d in "$M"/*/; do
 
   # --- 3. artik mic parcalari ---------------------------------------------
   if [ -f "$d/mic.wav" ]; then
-    pcount=$(ls "$d"mic.part*.wav 2>/dev/null | wc -l | tr -d ' ')
+    pcount=$(ls "$d"mic.part*.wav "$d"_work/mic.part*.wav 2>/dev/null | wc -l | tr -d ' ')
     if [ "$pcount" -gt 0 ]; then
       psum=0
-      for p in "$d"mic.part*.wav; do
+      for p in "$d"mic.part*.wav "$d"_work/mic.part*.wav; do
+        [ -f "$p" ] || continue
         psum=$(python3 -c "print($psum + $(dur "$p"))")
         PARTS+=("$p"); PARTS_MB=$(python3 -c "print(round($PARTS_MB + $(mb "$p"),1))")
       done
@@ -70,7 +74,7 @@ for d in "$M"/*/; do
   done
   while IFS= read -r z; do
     [ -n "$z" ] && JUNK+=("$z")
-  done < <(find "$d" -maxdepth 1 -type f -size 0 2>/dev/null)
+  done < <(find "$d" "$d"_work -maxdepth 1 -type f -size 0 2>/dev/null)
 
   # --- 5. dev loglar -------------------------------------------------------
   # ffmpeg ilerleme logları ZAMAN HARİTASININ kaynağı (timeline.py): içlerindeki
@@ -78,12 +82,13 @@ for d in "$M"/*/; do
   # veriyor. Harita bir kez `timeline.json`'a yazıldıysa log gitmeli; yazılmadan
   # silersek transkript yeniden çıkarıldığında zaman ekseni düzeltilemez.
   # (Ölçüldü: parça logları silinmiş bir kayıtta mic haritası 63 dakika kayıyordu.)
-  for l in "$d"*.log; do
+  tl=$(wp "$d" timeline.json)
+  for l in "$d"*.log "$d"_work/*.log; do
     [ -f "$l" ] || continue
-    if [ ! -f "$d/timeline.json" ]; then continue; fi
+    if [ ! -f "$tl" ]; then continue; fi
     # Yalnızca sys haritası olan bir timeline.json, mikrofon loglarına hâlâ
     # muhtaç demektir (2026-12: 75 transkript böyle kaldı). İki harita yoksa dokunma.
-    full=$(python3 -c "import json,sys;m=json.load(open(sys.argv[1])).get('maps',{});print(1 if 'mic' in m and 'sys' in m else 0)" "$d/timeline.json" 2>/dev/null || echo 0)
+    full=$(python3 -c "import json,sys;m=json.load(open(sys.argv[1])).get('maps',{});print(1 if 'mic' in m and 'sys' in m else 0)" "$tl" 2>/dev/null || echo 0)
     if [ "$full" != "1" ]; then continue; fi
     big=$(python3 -c "import os;print(1 if os.path.getsize('$l')>2_000_000 else 0)")
     if [ "$big" = "1" ]; then

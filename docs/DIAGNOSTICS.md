@@ -13,7 +13,8 @@ meet audit [--fix]       # leftovers, ghost processes, stale state
 
 ## 1. `meet events` — the log of what happened
 
-Every meeting folder carries an `events.jsonl`. It is the first thing to read,
+Every meeting folder carries an `events.jsonl` (in `_work/` once the transcript is
+done, with the other logs; `meet events` finds it either way). It is the first thing to read,
 because it answers the questions that audio files cannot:
 
 - which output device was selected **before**, **during** and **after** the

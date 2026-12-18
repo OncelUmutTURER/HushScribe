@@ -11,7 +11,7 @@ from pathlib import Path
 
 import events as E
 from common import (find_output, fmt_ts, load_config, load_env, meetings_dir,
-                    output_path, transcript_line)
+                    output_path, transcript_line, work_path)
 
 
 def latest_session(cfg: dict) -> Path:
@@ -137,12 +137,12 @@ def do_transcribe(session: Path, cfg: dict) -> Path:
     #
     # Dil KİLİTLENMİYOR: sistem kanalının uzun pencereleri kendi kararını verir, yoksa
     # karşı taraf gerçekten İngilizce konuşurken whisper çeviri yapmaya başlar.
-    mic = T.transcribe(mic_wav, cfg, session / "mic.transcript.json", session=session,
+    mic = T.transcribe(mic_wav, cfg, work_path(session, "mic.transcript.json"), session=session,
                        prog=prog, prog_prefix="mic")
     prior = mic.get("long_window_prior")
     if prior:
         print(f"  [dil] toplantı önseli mikrofon kanalından: {prior}")
-    sysr = T.transcribe(sys_wav, cfg, session / "sys.transcript.json", session=session,
+    sysr = T.transcribe(sys_wav, cfg, work_path(session, "sys.transcript.json"), session=session,
                         prog=prog, prog_prefix="sys", lang_prior=prior)
 
     meta = {
@@ -164,7 +164,7 @@ def do_transcribe(session: Path, cfg: dict) -> Path:
     if cfg["diarization"]["enabled"] and sys_segs:
         import diarize as D
         prog.stage("diarize")
-        dia = D.diarize(sys_wav, cfg, session / "sys.diarization.json", prog=prog)
+        dia = D.diarize(sys_wav, cfg, work_path(session, "sys.diarization.json"), prog=prog)
         sys_segs = D.assign_speakers(sys_segs, dia["turns"])
         meta["speakers"] = dia["speakers"]
         meta["diar_device"] = dia["diagnostics"].get("device")
@@ -244,11 +244,35 @@ def do_transcribe(session: Path, cfg: dict) -> Path:
     E.log(session, "transkript.adim.bitti", adim="merge", satir=len(rows),
           konusmaci=meta.get("speakers"))
     _offer_tail_trim(session, cfg)
+    _tidy(session, cfg)
     notify("Transkript hazır — sırada /meeting-actions",
            f"{len(rows)} satır · {people} konuşmacı · {lang_note}",
            subtitle="Action item için Cowork'te /meeting-actions yaz",
            level="info", open_path=path)
     return path
+
+
+def _tidy(session: Path, cfg: dict) -> None:
+    """Logları ve çalışma dosyalarını `_work/` içine topla (silmez, taşır).
+
+    Kullanıcı (2026-12-18): biten bir toplantının klasöründe yalnızca ses,
+    transkript ve rapor görünmeli. Ayrıntı `src/tidy.py`. Burada hata transkripti
+    düşürmemeli: toplanamayan klasör yalnızca dağınık kalır.
+    """
+    if not cfg.get("post_process", {}).get("tidy_folder", True):
+        return
+    try:
+        import tidy
+        res = tidy.tidy(session, why="transkript bitti")
+        if res["refused"]:
+            print(f"  klasör toplanmadı: {res['refused']}")
+        elif res["moved"] or res["merged"]:
+            print(f"  {len(res['moved'])} çalışma dosyası {tidy.WORK_DIR}/ içine taşındı")
+        for c in res["conflict"]:
+            print(f"  ⚠ {c}: {tidy.WORK_DIR}/ içinde aynı adda dosya var, kökte bırakıldı")
+    except Exception as exc:  # noqa: BLE001
+        E.log(session, "klasor.toplanmadi", sebep="transkript bitti", hata=str(exc)[:200])
+        print(f"  ⚠ klasör toplanamadı: {exc}")
 
 
 def _offer_tail_trim(session: Path, cfg: dict) -> None:

@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "src"))
 
 import trimmeeting as T  # noqa: E402
-from common import find_output  # noqa: E402
+from common import find_output, work_path  # noqa: E402
 
 
 def make_wav(path: Path, seconds: float, sr: int = 16000) -> None:
@@ -88,8 +88,9 @@ def main() -> int:
             (f"sys.wav {dur(d0 / 'sys.wav'):.0f} sn = 600", abs(dur(d0 / "sys.wav") - 600) < 2),
             ("eski ham metin silindi",
              not (d0 / "2026-10-20-1619-transcript.raw.md").exists()),
+            # trim() sonunda klasörü topluyor: kenara alınan rapor _work/'e geçer
             ("rapor .superseded.md oldu",
-             (d0 / "2026-10-20-1619-action-items.superseded.md").exists()),
+             work_path(d0, "2026-10-20-1619-action-items.superseded.md").exists()),
             ("rapor artık bekleyen sayılmıyor",
              find_output(d0, "action-items.md") is None),
         ]

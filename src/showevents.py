@@ -18,7 +18,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import events as E  # noqa: E402
-from common import load_config, meetings_dir, resolve_session  # noqa: E402
+from common import load_config, meetings_dir, resolve_session, work_path  # noqa: E402
 
 # Teşhiste en çok işe yarayan olaylar; `--all` verilmezse gürültü elenir.
 NOISY = {"menu.komut.bitti"}
@@ -60,7 +60,7 @@ def main() -> None:
 
     session = resolve_session(a.session)
     print(f"=== {session.name} ===")
-    sys.exit(show(session / E.NAME, a.json, a.all, a.n))
+    sys.exit(show(work_path(session, E.NAME), a.json, a.all, a.n))
 
 
 if __name__ == "__main__":

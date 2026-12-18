@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import subprocess  # noqa: E402
 
 from common import (FFMPEG, STAMP_RE, fmt_ts, find_output,  # noqa: E402
-                    load_config, resolve_session, session_stamp)
+                    load_config, resolve_session, session_stamp, work_glob)
 
 FFPROBE = FFMPEG.replace("ffmpeg", "ffprobe")
 
@@ -382,8 +382,9 @@ def split(session: Path, at: float, dry: bool = False,
         # `*-transcript.raw.md`: fixterms düzeltmeleri ham hâlden yeniden uyguluyor,
         # eski ham dosya kalırsa kırpılmış metnin üstüne eski uzun metni geri yazar.
         if out == session:
+            # Kök VE `_work/`: toplanmış klasörde ham yedek orada duruyor.
             for pat in ("*-transcript.raw.md", "*-corrections.md"):
-                for f in out.glob(pat):
+                for f in work_glob(out, pat):
                     f.unlink()
             old = find_output(out, "action-items.md")
             if old:
@@ -426,6 +427,10 @@ def split(session: Path, at: float, dry: bool = False,
     warns = split_audio(session, out1, out2, at)
     for w in warns:
         print(f"     ⚠ {w}")
+
+    # Kenara alınan rapor, SOURCE.md ve yeni ham yedekler köke düştü: topla.
+    for d in dict.fromkeys((session, out1, out2)):
+        pipeline._tidy(d, cfg)
 
     if part:
         # Ekleme modunda session artık gerçek bir parça — `.skip` KONMAZ, rapor

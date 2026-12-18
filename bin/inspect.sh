@@ -16,8 +16,15 @@ if [ ! -f "$D/sys.wav" ] && [ ! -f "$D/mic.wav" ] && ! ls "$D"/*transcript.json 
   exit 1
 fi
 
+# Toplanmış klasörde loglar ve çalışma dosyaları `_work/` içinde (src/tidy.py).
+wp() { if [ -f "$D/_work/$1" ]; then echo "$D/_work/$1"; else echo "$D/$1"; fi; }
+
 echo "=== $D ==="
 ls -la "$D" | grep -vE '^total|^d'
+if [ -d "$D/_work" ]; then
+  echo "--- _work/ ---"
+  ls -la "$D/_work" | grep -vE '^total|^d'
+fi
 
 echo
 echo "=== kanal ölçümleri ==="
@@ -47,7 +54,7 @@ done
 
 echo
 echo "=== guard.log ==="
-cat "$D/guard.log" 2>/dev/null || echo "  (yok)"
+cat "$(wp guard.log)" 2>/dev/null || echo "  (yok)"
 
 echo
 echo "=== kesilme denetimi (konuşma ortasında kaybolan ses) ==="
@@ -66,7 +73,7 @@ echo "=== kanal / duvar saati kayması ==="
 # ile karşılaştırıyoruz.
 SDUR=$(ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 "$D/sys.wav" 2>/dev/null)
 MDUR=$(ffprobe -v error -show_entries format=duration -of default=nw=1:nk=1 "$D/mic.wav" 2>/dev/null)
-SEL=$(tr '\r' '\n' < "$D/sys.ffmpeg.log" 2>/dev/null | grep -o 'elapsed=[0-9:.]*' | tail -1 | cut -d= -f2)
+SEL=$(tr '\r' '\n' < "$(wp sys.ffmpeg.log)" 2>/dev/null | grep -o 'elapsed=[0-9:.]*' | tail -1 | cut -d= -f2)
 python3 - "$SDUR" "$MDUR" "$SEL" <<'PY'
 import sys
 sd, md, el = sys.argv[1], sys.argv[2], sys.argv[3]
@@ -93,7 +100,9 @@ PY
 
 echo
 echo "=== ffmpeg log başı (açılan cihaz formatları) ==="
-grep -h -m2 'Stream #0:0' "$D"/*.log 2>/dev/null || echo "  (yok)"
+# İki glob'tan biri eşleşmezse grep 2 döner; çıkış koduna değil çıktıya bak
+S=$(grep -s -h -m2 'Stream #0:0' "$D"/*.log "$D"/_work/*.log 2>/dev/null)
+if [ -n "$S" ]; then echo "$S"; else echo "  (yok)"; fi
 
 STAMP=$(basename "$D" | grep -oE '^[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{4}')
 T=""

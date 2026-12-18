@@ -52,7 +52,13 @@ def log(session: Path | str | None, kind: str, **fields) -> None:
            "kind": kind, "pid": os.getpid(), **fields}
     if session is None:
         return
-    _write(Path(session) / NAME, rec)
+    # Toplanmış klasörde günlük `_work/events.jsonl`; `work_path` ikisini de bilir.
+    try:
+        from common import work_path
+        path = work_path(Path(session), NAME)
+    except Exception:  # noqa: BLE001 — kural 1: çağıranı asla patlatma
+        path = Path(session) / NAME
+    _write(path, rec)
 
 
 def log_global(meetings_dir: Path | str, kind: str, **fields) -> None:

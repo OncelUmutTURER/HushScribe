@@ -37,6 +37,9 @@
 #                             tek kayda düşmüş iki toplantıyı ikiye ayırır
 #   meet trim [klasör] --to <zaman> [--from <zaman>] [--dry-run]
 #                             kaydın başından/sonundan fazlalığı kırpar (ses + transkript)
+#   meet tidy [klasör] | --all [--dry-run]
+#                             logları ve çalışma dosyalarını _work/ içine toplar
+#                             (silmez; transkript bitince kendiliğinden yapılır)
 #
 # split, fixterms ve inspect için klasör yazmak zorunda değilsin: toplantı
 # klasörünün içindeysen o kullanılır (örn: cd ~/Meetings/2026-09-28-1307-auto
@@ -118,6 +121,8 @@ update.cmd_version(load_config())" ;;
                     echo
                     "$PY" "$ROOT/tests/test_quiet_while_recording.py" || exit 1
                     echo
+                    "$PY" "$ROOT/tests/test_tidy.py" || exit 1
+                    echo
                     exec "$PY" "$ROOT/tests/test_langprior.py" ;;
   inspect)          exec "$ROOT/bin/inspect.sh" "$@" ;;
   pending)          exec "$ROOT/bin/pending.sh" "$@" ;;
@@ -126,6 +131,7 @@ update.cmd_version(load_config())" ;;
   fixterms)         exec "$PY" "$ROOT/src/fixterms.py" "$@" ;;
   split)            exec "$PY" "$ROOT/src/splitmeeting.py" "$@" ;;
   trim)             exec "$PY" "$ROOT/src/trimmeeting.py" "$@" ;;
+  tidy)             exec "$PY" "$ROOT/src/tidy.py" "$@" ;;
   events)           exec "$PY" "$ROOT/src/showevents.py" "$@" ;;
   repair-mic)       exec "$PY" "$ROOT/src/repairmic.py" "$@" ;;
   menubar)          exec "$PY" "$ROOT/src/menubar.py" "$@" ;;

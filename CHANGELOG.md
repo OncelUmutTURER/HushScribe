@@ -18,6 +18,31 @@ default changed, the entry tells you what was measured.
 
 Nothing yet.
 
+## [1.3.0] — 2026-12-18
+
+### Changed
+
+- **A finished meeting folder shows only what you read.** After transcription the
+  logs and work files are moved into `<meeting>/_work/`: `process.log`,
+  `start.log`, `stop.log`, `guard.log`, `sys.ffmpeg.log`, `events.jsonl`, the
+  per-channel transcripts, `sys.diarization.json`, `timeline.json`,
+  `mic.parts.json`, the `mic.partNN` logs and leftovers, the term-fix raw backup and
+  corrections list, set-aside reports, `SOURCE.md` and the repair-mic backup. The
+  root keeps `mic.wav`, `sys.wav`, the transcript (`.md` and `.json`) and the
+  action-item report. In 2026-12-17-1930-auto that is 5 files at the root instead of 31.
+  Nothing is deleted and nothing is overwritten; only names the pipeline itself
+  writes are moved, so a file you put in the folder stays where it is. A folder
+  is not touched while it is being recorded, stopped or transcribed.
+  `meet events`, `meet inspect`, `meet audit`, re-transcription, the timeline
+  correction, `meet fixterms`, `meet split`, `meet trim` and `meet repair-mic` all
+  look in `_work/` as well as the root, so old and new folders work the same.
+  Turn it off with `post_process.tidy_folder: false`.
+
+### Added
+
+- **`meet tidy [folder] | --all [--dry-run]`** does the same for meetings recorded
+  before this version.
+
 ## [1.2.1] — 2026-12-17
 
 ### Fixed

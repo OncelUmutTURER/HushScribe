@@ -22,7 +22,7 @@ pkill -f 'pipeline.py' 2>/dev/null
 S=$(ls -1dt "$HOME"/Meetings/*zaman-testi 2>/dev/null | head -1)
 echo "klasör: $S"
 echo "--- mic.parts.json ---"
-head -c 400 "$S/mic.parts.json" 2>/dev/null || echo "YOK"
+head -c 400 "$S/_work/mic.parts.json" 2>/dev/null || head -c 400 "$S/mic.parts.json" 2>/dev/null || echo "YOK"
 echo
 ./venv/bin/python - "$S" <<'PY'
 import sys
