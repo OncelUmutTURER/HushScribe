@@ -6,6 +6,7 @@ zincirini kırıp BlackHole'a giden kolu kesiyor ve loopback kaydı sessizliğe 
 """
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 
@@ -72,37 +73,166 @@ def managed_outputs(cfg: dict) -> set[str]:
             for p in (cfg["audio"].get("output_profiles") or []) if p.get("output")}
 
 
-def sane_idle_output(cfg: dict, candidate: str | None) -> tuple[str | None, str]:
-    """Toplantı dışında kalınacak çıkış cihazını seçer.
+# --------------------------------------------------------------------------
+# çıkış cihazlarını SINIFLAMA — adla değil, cihazın kendi kimliğiyle
+# --------------------------------------------------------------------------
+#
+# NEDEN AD DEĞİL. Kayıt bitince dönülecek cihaz eskiden "kayıt öncesi neyse o"
+# ya da config'teki bir ad listesiydi. Ölçüldü (2026-12-21, 70 durdurma):
+#   · 2026-12-17-1618'de kayıt öncesi çıkış "Microsoft Teams Audio" idi — Teams'in
+#     kendi SANAL cihazı. Durdurma oraya "geri döndü", 6 sn sonra çıkış yeniden
+#     "Meeting Output BT" oldu ve 19:30'daki bir sonraki kayda kadar orada kaldı.
+#   · `idle_output_priority` listesindeki hoparlör adı hiçbir durdurmada
+#     eşleşmedi: listeye üretici adıyla yazılmıştı, macOS cihazı üreticisiz
+#     adıyla gösteriyor. Ad yazmak, başka makinede hiç çalışmamak demek.
+# Sınıf, CoreAudio'nun söylediği taşıma türünden (system_profiler, ölçüldü
+# 0,14–0,22 sn) ve cihaz UID'sinden (SwitchAudioSource -f json, ~0,08 sn) gelir.
 
-    NEDEN VAR: `cmd_start` kaydın öncesindeki cihazı `prev_output` diye saklıyor,
-    `cmd_stop` da ona geri dönüyordu. Ama bir kez Multi-Output'ta takılı kalındığında
-    (temiz durmayan kayıt, çökme, ya da guard'ın çıkışı zorlaması) bir sonraki kayıt
-    `prev_output = "Meeting Output SPK"` diye kaydediyor ve bitince oraya "geri
-    dönüyor". Cırcır dişlisi gibi: bir kere takıldı mı bir daha kendiliğinden
-    çıkamıyor. Kullanıcının "toplantılar bitince ses cihazım hep multi-output'ta
-    oluyor" gözleminin sebebi tam olarak bu.
+MULTI, VIRTUAL, BUILTIN, REAL, UNKNOWN = "multi", "virtual", "builtin", "real", "unknown"
 
-    Çözüm: aday bir Multi-Output ise ya da artık mevcut değilse, `idle_output_priority`
-    listesindeki ilk BAĞLI cihaza dön.
-    """
-    outs = list_outputs()
-    lower = {o.lower(): o for o in outs}
+# macOS'un Audio MIDI Setup'ta yarattığı Multi-Output ve Aggregate cihazların
+# UID öneki (ölçüldü: "~:AMS2_StackedOutput:0" / ":1").
+_AMS_PREFIX = "~:AMS2_"
+# Apple Silicon Mac'lerde dahili hoparlörün UID'si (ölçüldü: "MacBook Pro
+# Speakers" → "BuiltInSpeakerDevice"). Ad yerelleştirilir, UID değişmez.
+BUILTIN_SPEAKER_UID = "BuiltInSpeakerDevice"
+PROFILER = "/usr/sbin/system_profiler"
+
+
+def _decode_json_lines(text: str) -> list[dict]:
+    """SwitchAudioSource -f json satır satır nesne basar; araya ne girerse girsin."""
+    dec, i, out = json.JSONDecoder(), 0, []
+    while True:
+        j = text.find("{", i)
+        if j < 0:
+            return out
+        try:
+            obj, i = dec.raw_decode(text, j)
+        except ValueError:
+            i = j + 1
+            continue
+        if isinstance(obj, dict):
+            out.append(obj)
+
+
+def _outputs_json() -> list[dict] | None:
+    """[{name, uid}] ya da liste OKUNAMADIYSA None."""
+    out = _run([SWITCH, "-a", "-t", "output", "-f", "json"])
+    if out is None:
+        return None
+    return [{"name": (d.get("name") or "").strip(), "uid": d.get("uid") or ""}
+            for d in _decode_json_lines(out) if d.get("name")]
+
+
+def _transports() -> dict[str, str]:
+    """{cihaz adı (küçük harf): coreaudio taşıma türü}. Okunamazsa boş sözlük."""
+    try:
+        r = subprocess.run([PROFILER, "SPAudioDataType", "-json"],
+                           capture_output=True, text=True, timeout=TIMEOUT)
+        data = json.loads(r.stdout) if r.returncode == 0 else {}
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        return {}
+    res = {}
+    for grp in data.get("SPAudioDataType") or []:
+        for it in grp.get("_items") or []:
+            name, tr = it.get("_name"), it.get("coreaudio_device_transport")
+            if name and tr:
+                res[name.strip().lower()] = tr
+    return res
+
+
+def classify(dev: dict, transport: str | None, managed: set[str]) -> str:
+    """Bir çıkış cihazının sınıfı. Ada bakan tek kural config'teki Multi-Output'lar."""
+    name, uid = dev.get("name", "").lower(), dev.get("uid", "")
+    if name in managed or uid.startswith(_AMS_PREFIX) \
+            or transport == "coreaudio_device_type_aggregate":
+        return MULTI
+    if transport == "coreaudio_device_type_virtual":
+        return VIRTUAL
+    if uid == BUILTIN_SPEAKER_UID or transport == "coreaudio_device_type_builtin":
+        return BUILTIN
+    if transport and transport != "coreaudio_device_type_unknown":
+        return REAL
+    # Taşıma türü okunamadı ya da "unknown" (Multi-Output'lar böyle görünüyor).
+    return UNKNOWN
+
+
+def output_inventory(cfg: dict) -> list[dict] | None:
+    """Bağlı çıkışlar ve sınıfları, SwitchAudioSource'un sırasıyla. Okunamazsa None."""
+    devs = _outputs_json()
+    if devs is None:
+        return None
+    tr = _transports()
     managed = managed_outputs(cfg)
+    for d in devs:
+        d["transport"] = tr.get(d["name"].lower())
+        d["class"] = classify(d, d["transport"], managed)
+    return devs
 
-    if candidate and candidate.lower() in lower and candidate.lower() not in managed:
-        return lower[candidate.lower()], "önceki cihaz"
 
-    why = "önceki cihaz Multi-Output'tu" if (candidate and candidate.lower() in managed) \
-        else (f"'{candidate}' artık bağlı değil" if candidate else "önceki cihaz bilinmiyor")
+def is_ours(cfg: dict, name: str | None, inv: list[dict] | None = None) -> bool:
+    """Bu çıkış bizim kayıt için seçtiğimiz türden mi (Multi-Output/Aggregate)?
 
-    for name in cfg["audio"].get("idle_output_priority") or []:
-        if name.lower() in lower and name.lower() not in managed:
-            return lower[name.lower()], why
-    for o in outs:                      # son çare: Multi-Output olmayan ilk cihaz
-        if o.lower() not in managed:
-            return o, why + ", listedekilerin hiçbiri bağlı değil"
-    return None, why + ", uygun cihaz bulunamadı"
+    Kayıt bitince yalnızca böyle bir cihazdan geri dönülür. Kullanıcının ya da
+    macOS'un seçtiği gerçek bir cihaz ASLA ezilmez.
+    """
+    if not name:
+        return False
+    if name.lower() in managed_outputs(cfg):
+        return True
+    for d in inv if inv is not None else (_outputs_json() or []):
+        if d["name"].lower() == name.lower():
+            return d.get("uid", "").startswith(_AMS_PREFIX) or d.get("class") == MULTI
+    return False
+
+
+def idle_output(cfg: dict, prev: str | None,
+                inv: list[dict] | None = None) -> tuple[str | None, str]:
+    """Kayıt bitince dönülecek çıkış: (cihaz adı ya da None, gerekçe).
+
+    Sıra, hiçbir cihaz adı yazmadan:
+      1. kayıttan önceki çıkış — hâlâ bağlıysa ve gerçek bir cihazsa
+         (Multi-Output ya da sanal cihaz DEĞİLSE: Teams Audio, BlackHole …)
+      2. config'te `idle_output_priority` verilmişse, oradaki ilk bağlı gerçek cihaz
+      3. dahili hoparlör (UID ya da taşıma türü "builtin")
+      4. bağlı ilk gerçek cihaz
+    Cihaz listesi okunamazsa None: bilmediğimiz bir duruma tahminle geçmiyoruz.
+
+    NEDEN ÖNCEKİ CİHAZ KÖRÜ KÖRÜNE DEĞİL: kayıt öncesi Multi-Output'ta takılı
+    kalınmışsa "geri dönmek" orada kalmak demekti (cırcır dişlisi). Teams'in
+    sanal cihazına dönmek de 2026-12-17'de çıkışı Multi-Output'a geri bıraktı.
+    """
+    if inv is None:
+        inv = output_inventory(cfg)
+    if inv is None:
+        return None, "çıkış cihazları okunamadı"
+    by = {d["name"].lower(): d for d in inv}
+    ok = (BUILTIN, REAL, UNKNOWN)
+
+    p = by.get((prev or "").lower())
+    if p and p["class"] in ok:
+        return p["name"], "önceki cihaz"
+    if not prev:
+        why = "önceki cihaz bilinmiyor"
+    elif not p:
+        why = f"'{prev}' artık bağlı değil"
+    elif p["class"] == MULTI:
+        why = f"önceki cihaz '{prev}' bir Multi-Output"
+    else:
+        why = f"önceki cihaz '{prev}' sanal bir cihaz"
+
+    for name in cfg.get("audio", {}).get("idle_output_priority") or []:
+        d = by.get(str(name).lower())
+        if d and d["class"] in (BUILTIN, REAL):
+            return d["name"], why + ", listedeki cihaz"
+    spk = [d for d in inv if d["class"] == BUILTIN]
+    spk.sort(key=lambda d: d.get("uid") != BUILTIN_SPEAKER_UID)
+    if spk:
+        return spk[0]["name"], why + ", dahili hoparlör"
+    for d in inv:
+        if d["class"] == REAL:
+            return d["name"], why + ", dahili hoparlör yok"
+    return None, why + ", dönülecek gerçek bir cihaz yok"
 
 
 def pick_output_profile(cfg: dict) -> tuple[str | None, str]:

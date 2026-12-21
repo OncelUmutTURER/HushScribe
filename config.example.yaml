@@ -48,13 +48,14 @@ audio:
   manage_output: true       # switch system output to the Multi-Output while recording
   restore_output: true      # and put it back afterwards
 
-  # Where to return when recording stops. A Multi-Output device is never treated
-  # as "the previous device": if it were, one unclean stop would leave you stuck
-  # in Multi-Output forever (this happened).
-  idle_output_priority:
-    - "Desk Speakers"
-    - "My Bluetooth Headset"
-    - "MacBook Pro Speakers"
+  # Where to return when recording stops — no device names needed:
+  #   1. the output you used before the recording, if it is still connected and a
+  #      real device (not a Multi-Output, not a virtual device like Teams Audio)
+  #   2. otherwise the built-in speaker (found by its ID, not its name)
+  # The output is only switched back if it is still on the Multi-Output; a device
+  # you picked yourself is left alone. Optional: list real devices to prefer over
+  # the built-in speaker in step 2, exactly as `meet devices` prints them.
+  idle_output_priority: []
 
   # CHANGE ME. Tried in order, first match wins.
   # match_input: if this INPUT device is connected, use this Multi-Output.

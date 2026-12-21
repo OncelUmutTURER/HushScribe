@@ -191,7 +191,7 @@ The four values you must set:
 |---|---|
 | `audio.mic_priority` | your microphones, best first, built-in last |
 | `audio.output_profiles` | the Multi-Output names from step 2 |
-| `audio.idle_output_priority` | where to return the output device after a meeting |
+| `audio.idle_output_priority` | optional: devices to prefer over the built-in speaker after a meeting (the previous output always comes first) |
 | `me.label` | how you want to be labelled in transcripts |
 
 Then the language:

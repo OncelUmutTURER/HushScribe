@@ -238,9 +238,55 @@ before recording and `cmd_stop` returned to it — but if a recording ended uncl
 device was left on the Multi-Output, so the *next* recording saved "Multi-Output" as the
 previous device and "returned" there afterwards. Once stuck, it could never get out.
 
-`audiodev.sane_idle_output()` fixes it: a Multi-Output is never treated as a previous
-device; the first connected device in `idle_output_priority` is used instead. **New code
-must not return blindly to `prev_output`.**
+`audiodev.idle_output()` fixes it: a Multi-Output is never treated as a previous
+device. **New code must not return blindly to `prev_output`.**
+
+### The output came back on its own — and a name list that never matched
+
+The user reported on 2026-12-21 that the output often stayed on "Meeting Output BT"
+after a meeting and had to be switched back by hand. Measured over 70 stops
+(2026-11-13 … 12-21, `stop.log` and the `cihazlar` snapshots in `events.jsonl`):
+
+- Every `stop.log` says "çıkış geri alındı", so the one-shot restore always *ran*.
+- 2026-12-17-1618: the output before recording was **"Microsoft Teams Audio"**,
+  Teams' own virtual device (the guard had to take it back four times during the
+  call). The stop "restored" to it at 17:20:30; the snapshot at 17:20:36 already
+  showed "Meeting Output BT", and the next recording at 19:30 started from it. Our
+  code did not switch it back (the guard was dead, nothing else calls
+  `set_output`), so the meeting app did. Same virtual previous device on 2026-12-03.
+- The configured `idle_output_priority` named the user's desk speaker with its
+  maker's prefix; macOS lists it without. It never matched in 70 stops. A name list
+  works on one machine at best.
+
+The rule is now written without device names (`audiodev.idle_output`):
+
+1. the output used before the recording, if still connected and a **real**
+   device — not a Multi-Output/Aggregate and not a virtual device;
+2. `idle_output_priority` if the user set one (real devices only);
+3. the built-in speaker;
+4. the first real device.
+
+"Real", "virtual" and "built-in" come from CoreAudio's transport type
+(`system_profiler SPAudioDataType -json`, measured 0.14–0.22 s) and the device UID
+(`SwitchAudioSource -f json`, ~0.08 s): Multi-Outputs have UIDs starting with
+`~:AMS2_`, the built-in speaker is `BuiltInSpeakerDevice`, localised name or not.
+If the transport type cannot be read, UIDs alone still recognise both.
+
+Two things it refuses to do (`restoreout.py`, negative tests first in
+`tests/test_output_restore.py`): it only switches away from **our** Multi-Output —
+a device the user, macOS or a meeting app selected before the stop is left alone —
+and it never touches the output while a recording is active. After the stop a
+detached `restoreout.py settle` looks again at 3, 8, 15, 30 and 60 s; if the output
+went back to a Multi-Output it restores once more (at most twice), and it stops
+watching as soon as a recording starts or another real device is chosen. Every
+decision is an event: `cikis.geri_alindi`, `cikis.dokunulmadi`, `cikis.geri_dondu`,
+`cikis.izleme.bitti`. The 60 s window is a guess around one measured 6 s case;
+the `cikis.geri_dondu` events will tell whether it is too short.
+
+Known trade-off: a virtual device chosen on purpose as the everyday output (an
+audio router such as Background Music) is not returned to; the built-in speaker
+is. Listing it in `idle_output_priority` does not help, because that list also
+skips virtual devices — if anyone needs it, it has to be an explicit option.
 
 ---
 

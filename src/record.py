@@ -28,6 +28,7 @@ from pathlib import Path
 
 import audiodev
 import events as E
+import restoreout
 from common import (FFMPEG, die, find_device, list_audio_devices, load_config,
                     meetings_dir, probe_channels, read_state, work_path, write_state)
 import notify as NT
@@ -541,13 +542,12 @@ def cmd_start(title: str | None = None, limit_min: float | None = None) -> None:
     prev_out = None
     if a.get("manage_output", True) and audiodev.available():
         prev_out = audiodev.current_output()
-        # Kaydın öncesinde zaten Multi-Output'taysak bunu "önceki cihaz" diye saklama;
-        # yoksa bitişte oraya geri döner ve cihaz sonsuza kadar orada kalır.
-        if prev_out and prev_out.lower() in audiodev.managed_outputs(cfg):
-            fixed, _ = audiodev.sane_idle_output(cfg, prev_out)
+        # Kayıt öncesi çıkışı OLDUĞU GİBİ saklıyoruz; bitişte dönülecek cihaza
+        # `audiodev.idle_output` o anki bağlı cihazlara bakarak karar veriyor
+        # (Multi-Output ya da sanal cihazsa dahili hoparlöre düşer).
+        if prev_out and audiodev.is_ours(cfg, prev_out):
             print(f"  not: çıkış zaten '{prev_out}' (Multi-Output) — bitişte "
-                  f"'{fixed}' cihazına dönülecek")
-            prev_out = fixed
+                  f"gerçek bir cihaza dönülecek")
         target, why = audiodev.pick_output_profile(cfg)
         if target and target != prev_out:
             if audiodev.set_output(target):
@@ -1746,18 +1746,17 @@ def _stop_body(cfg: dict, st: dict, session: Path) -> None:
     if (n := _reap_session_ffmpeg(session)):
         print(f"  {n} sahipsiz ffmpeg süreci toplandı")
 
-    # Çıkışı geri al. prev_out'a KÖRÜ KÖRÜNE dönme: bir kez Multi-Output'ta takılı
-    # kalındıysa prev_out da Multi-Output olur ve cihaz oradan bir daha çıkamaz.
+    # Çıkışı geri al — yalnızca hâlâ bizim Multi-Output'taysa; hedef kayıt öncesi
+    # cihaz, o yoksa dahili hoparlör (kurallar: restoreout.py, audiodev.idle_output).
+    # Sonra bir dakika boyunca toplantı uygulamasının onu geri çevirip
+    # çevirmediğine ayrı bir süreç bakar.
     if cfg["audio"].get("restore_output", True) and audiodev.available():
-        target, why = audiodev.sane_idle_output(cfg, prev_out)
-        cur = audiodev.current_output()
-        if target and target != cur:
-            if audiodev.set_output(target):
-                print(f"  çıkış geri alındı: {cur} -> {target}  ({why})")
-            else:
-                print(f"  ⚠ çıkış '{target}' olarak geri alınamadı, {cur} kaldı")
-        elif not target:
-            print(f"  ⚠ çıkış geri alınamadı: {why}")
+        target = restoreout.restore(cfg, prev_out, session)
+        if target:
+            try:
+                restoreout.spawn_settle(target, session)
+            except OSError as exc:
+                print(f"  ⚠ çıkış izleyicisi başlatılamadı: {exc}")
 
     if not session.is_dir():
         # Süreçler öldü, durum temizlendi, çıkış cihazı geri alındı — asıl iş
@@ -2109,6 +2108,8 @@ def cmd_devices() -> None:
             print(f"  {'●' if name == cur else ' '} {name}")
         target, why = audiodev.pick_output_profile(cfg)
         print(f"\nKayıt sırasında kullanılacak çıkış: {target or 'BELİRLENEMEDİ'}  ({why})")
+        idle, iwhy = audiodev.idle_output(cfg, cur)
+        print(f"Kayıt bitince dönülecek çıkış  : {idle or 'BELİRLENEMEDİ'}  ({iwhy})")
     prio = cfg["audio"].get("mic_priority") or []
     print(f"\nMikrofon önceliği: {' > '.join(prio)}")
     try:

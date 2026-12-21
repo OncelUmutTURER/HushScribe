@@ -16,6 +16,32 @@ default changed, the entry tells you what was measured.
 
 ## [Unreleased]
 
+## [1.3.3] — 2026-12-21
+
+### Fixed
+
+- **The speaker comes back after a meeting, and stays back.** Measured on 70
+  stops: the restore always ran, but on 2026-12-17 it "restored" to Teams' own
+  virtual device ("Microsoft Teams Audio"), and 6 s later the output was on
+  "Meeting Output BT" again — where it stayed until the next meeting two hours
+  later. The rule now needs no device names: return to the output used before
+  the recording if it is still connected and a real device; otherwise to the
+  built-in speaker, found by its ID so a localised name works too. A
+  Multi-Output or a virtual device is never a return target. For a minute after
+  the stop the output is checked again (3, 8, 15, 30, 60 s); if something put it
+  back on the Multi-Output it is restored again, at most twice.
+- **A device you chose yourself is no longer overridden.** The restore only
+  switches away from the Multi-Output. If you, macOS or the meeting app picked
+  another device before the stop, it is left alone — and nothing is touched while
+  a new recording runs or when the device list cannot be read. Every decision is
+  written to `events.jsonl` (`cikis.*`).
+- `meet devices` shows where the output would return after a meeting.
+
+### Changed
+
+- `audio.idle_output_priority` is now optional and empty in the example config.
+  A name in it that is not connected, or names a virtual device, is skipped.
+
 ## [1.3.2] — 2026-12-18
 
 ### Fixed
