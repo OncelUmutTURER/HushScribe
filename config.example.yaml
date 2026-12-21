@@ -184,6 +184,11 @@ me:
 post_process:
   auto_transcribe: true   # start transcription automatically when recording stops
   delete_mic_parts: true  # remove mic.partNN.wav once the merge is verified
+  # A single part that came in as float32 but was written as s16 (twice the
+  # byte rate, noise as s16) is converted before the merge, under the same
+  # three conditions as `meet repair-mic` plus "its f32 length fits its
+  # wall-clock slot". The original stays as mic.partNN.f32-as-s16.wav.
+  repair_f32_parts: true
 
   # After transcription, if the END of the recording has a long stretch with no
   # speech, OFFER to trim it. Never trims on its own — the menu bar asks first.
@@ -242,6 +247,27 @@ guard:
   # HFP stream is still rebuilt after the first 12 s.
   mic_dead_backoff_max_s: 300
 
+  # Count microphone silence only while the FAR SIDE is silent too. Muting
+  # yourself in Teams makes a Bluetooth headset deliver -97 dBFS, which looks
+  # exactly like a torn-down HFP stream (-94). The far side tells them apart:
+  # while it talks your silence is normal; if your stream is dead while you
+  # talk, the far side waits and both channels go quiet. Measured 2026-12-21:
+  # 41 rebuilds and 7 warnings in one meeting, speech came back in the same
+  # stream 9 times; replayed over 12 meetings the old rule rebuilt 244 times,
+  # this one 25. A change of device (headset gone) is still moved at once.
+  rotate_only_when_both_quiet: true
+  # sys.wav below this = nobody on the far side is talking. Measured, 881 4-s
+  # windows of one meeting: speech above -40 (10th percentile -33), silence
+  # -76..-81, only 23 windows between -70 and -40.
+  far_quiet_db: -55
+  # Warn ("Kayıt sorunu") once BOTH channels have been silent this long, after
+  # the far side has been heard at least once, and only while the meeting app
+  # still holds the output device. The rebuild above happens at 12 s, so this
+  # delays only the warning. Replayed over 12 meetings: 16 s would have warned
+  # 3 times mid-meeting, 20 s once (all pauses nobody spoke in).
+  watch_mic_both_silent: true
+  mic_warn_both_silent_s: 20
+
   # The brake must be a RATE, not a total. With a fixed total of 15, a 68-minute
   # meeting used all of them by minute 50 and the last 9 minutes were unprotected.
   max_mic_restarts: 40         # absolute ceiling (runaway-loop safety)
@@ -266,6 +292,7 @@ guard:
   # and reads exactly -180 dBFS when idle, so "nobody is talking" and "no audio is
   # reaching us at all" cannot be told apart by level.
   loopback_selftest: true
+  loopback_wait_s: 8      # wait at most this long for the tone to be written
 
   # Silence watchdog — a wide safety net for a chain that breaks mid-meeting.
   watch_silence: true

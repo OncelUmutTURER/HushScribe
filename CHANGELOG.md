@@ -16,6 +16,32 @@ default changed, the entry tells you what was measured.
 
 ## [Unreleased]
 
+## [1.3.5] — 2026-12-21
+
+### Fixed
+
+- **Muting yourself no longer looks like a broken microphone.** Muted in Teams,
+  a Bluetooth headset delivers −97 dBFS, the same as a torn-down HFP stream. In
+  one meeting the guard rebuilt the microphone 41 times and warned "Mikrofon
+  sürekli kopuyor" seven times, although speech came back in the same stream
+  every time and nothing was lost. Silence now counts only while the far side
+  is silent too: while it talks, your silence is normal. The "Kayıt sorunu"
+  warning now means both channels have been silent for 20 s during a call
+  (not your microphone alone for 2 minutes). Replayed on 12 recorded meetings:
+  rebuilds 244 → 25, mid-meeting warnings 1. A device change is still moved
+  at once.
+- **"Loopback çalışmıyor" at the start of a recording was a false alarm.** The
+  self-test looked for its tone before ffmpeg had written it to the file (the
+  tone was there, at −51 dBFS). It now searches everything written after the
+  tone was played and waits up to 8 s; if nothing new was written it says it
+  could not verify instead of warning.
+- **A single float32 microphone part no longer puts noise into mic.wav.** When
+  one part comes in as float32 (twice the byte rate), the merge now converts
+  it first, under the same checks as `meet repair-mic` plus "fits its
+  wall-clock slot". Measured on the meeting where it happened: 1 of 42 parts
+  picked, 102 s of −16 dBFS noise avoided. The original is kept as
+  `mic.partNN.f32-as-s16.wav`.
+
 ## [1.3.4] — 2026-12-21
 
 ### Fixed

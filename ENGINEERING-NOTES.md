@@ -498,6 +498,18 @@ indistinguishable by level. Watching for silence produces false alarms — this 
 and reverted. The right diagnostic is the loopback self-test: play a quiet tone at the
 start of the recording and check BlackHole heard it.
 
+**…but look where the tone actually landed.** The self-test read the last 1.5 s
+of sys.wav 1.2 s after `afplay` returned. ffmpeg buffers its WAV output, so on
+2026-12-21 the tone was not in the file yet: the tail was the −76 dBFS before
+it (threshold −75) and the menu said "Loopback çalışmıyor", while the tone sat
+at second 20.25 at −51 dBFS and the far side gave 601 transcript lines. The
+test now remembers the file size before playing and searches everything
+written after it in 0.25 s windows, waiting up to `loopback_wait_s` (8 s); it
+warns only if that much new audio arrived and none of it reached −75 dBFS. If
+the file did not grow, it says "could not verify" and does not guess. Every
+run is logged as `loopback.test`. The buffering is inferred from the numbers
+above, not measured directly.
+
 **Bluetooth measurement trap.** Right after an audio path change, a headset microphone
 opens as a device, reports the correct sample rate, and sends **zero samples** (−91
 dBFS). Once the path settles it works fine (−28.6 dBFS). **Wait at least 20 seconds
@@ -522,6 +534,25 @@ off: a part that has produced sound is still rebuilt after 12 s; if the new
 part also stays silent without ever producing sound, the wait doubles each
 time (24, 48, 96 … s) up to `mic_dead_backoff_max_s` (300 s), and any sound
 resets it.
+
+**Update 2026-12-21: listen to the far side.** The operator mutes themselves
+in Teams and unmutes to speak; muted, the headset delivers −97 dBFS. In one
+meeting the guard rebuilt the stream 41 times and warned "sürekli kopuyor"
+seven times, while speech came back in the same stream in 9 parts after
+17–107 s of silence. The 40 gaps cost 15.6 s in total (longest 0.48 s) and
+none fell within 1.5 s of a microphone line, so nothing was lost — but the
+warnings were wrong. Level cannot separate muted from dead; the far side can.
+While it is talking, your silence is normal. If your stream dies while you
+talk, the far side waits, and both channels go quiet. So silence now counts
+only when `sys.wav` is below −55 dBFS too (`far_quiet_db`), and the long-
+silence warning fires after **both** channels are silent for 20 s
+(`mic_warn_both_silent_s`), only after the far side has been heard once and
+only while the meeting app still holds the output device. A device change is
+still moved at once. Replayed through the new functions on 12 recorded
+meetings (≈8.5 h): rebuilds fell from 244 to 25; mid-meeting warnings 1 at
+20 s, 3 at 16 s; without the output-device check six more warnings would have
+fired in the seconds after the goodbye, before auto-stop. Not measured: how
+fast this catches a real mid-meeting drop — no verified one is on disk.
 
 **A Bluetooth headset is two CoreAudio devices** — a 1-channel 16 kHz HFP microphone and
 a 2-channel 44.1 kHz A2DP output. That is why yours appears twice in Audio MIDI Setup.
@@ -685,6 +716,18 @@ reads the part log's byte counts as 4-byte samples (without that, the map
 believes the file is twice as long and still passes the 80% coverage check).
 All six happened before the ffmpeg 9.1 upgrade and before the start-time rate
 check; none since.
+
+**Update 2026-12-21: it came back, in one part.** In 2026-12-21-1559 (ffmpeg
+Lavf63.16.100) only part 5 of 42 came in as float32: 102.4 s as s16 against a
+51.6 s wall-clock slot, −16 dBFS noise. Read as f32 it is 51.2 s of headset
+silence (−97 dBFS), so nothing was lost, but the merge laid 102 s of noise
+into mic.wav over the next two parts. A whole-file check cannot see one bad
+part, so the merge now checks each part (`repairmic.part_f32_verdict`): 2×
+its slot, noise as s16, valid as f32, and the f32 length within 90–102% of
+the slot; a part with loud blocks must also be ≥90% speech-like. Over the 42
+parts of that meeting it picks part 5 and nothing else. The original stays
+as `mic.partNN.f32-as-s16.wav`, and `mic.parts.json` marks the part
+`log_bytes_per_sample: 4` for the timeline.
 
 ### A dialog is not the only thing a customer can see
 

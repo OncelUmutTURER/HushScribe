@@ -729,6 +729,9 @@ def cmd_guard() -> None:
         # 3) loopback gerçekten ses alıyor mu
         _watch_silence(cfg, st, session, stamp)
 
+        # 3b) sen ve karşı taraf birlikte mi susuyorsunuz (mikrofon arızası işareti)
+        _watch_mic_both_silent(cfg, st, session, stamp)
+
         # 4) daha öncelikli bir mikrofon bağlandı mı
         if rotate:
             try:
@@ -1006,18 +1009,54 @@ def _loopback_selftest(cfg: dict, session: Path) -> None:
 
     sysw = session / "sys.wav"
     before = _tail_rms_db(sysw, 1.0)
+    try:
+        size0 = sysw.stat().st_size
+    except OSError:
+        return
+    bps = expected_bytes_per_s(cfg)
+    t0 = time.time()
     subprocess.run(["afplay", str(tone)], capture_output=True, timeout=10)
-    time.sleep(1.2)
-    after = _tail_rms_db(sysw, 1.5)
 
-    if after is None:
-        return
-    if after > -75:
-        print(f"  ✓ loopback doğrulandı (test tonu {after:.0f} dBFS olarak yakalandı)")
-        return
+    # TONU DOSYAYA YAZILDIKTAN SONRA ARA (2026-12-21). Eskiden afplay'den 1,2 sn
+    # sonra dosyanın son 1,5 sn'sine bakılıyordu. ffmpeg wav çıktısını
+    # tamponluyor; 2026-12-21-1559'da ton sys.wav'ın 20,25. saniyesinde -51
+    # dBFS ile DURUYORDU ama okuma anında henüz yazılmamıştı, son 1,5 sn tondan
+    # önceki -76 dBFS'ti (eşik -75) ve "Loopback çalışmıyor" yanlış alarmı çıktı.
+    # Şimdi: afplay'den önceki dosya sonundan itibaren yeni yazılan bölgede,
+    # 0,25 sn'lik pencerelerin en yükseği aranıyor; bulunana kadar ya da
+    # `loopback_wait_s` dolana kadar beklenir. Uyarı ancak dosya en az o kadar
+    # büyüdüğü halde hiçbir pencere eşiği geçmediyse verilir — büyümediyse
+    # (akış yazmıyor) doğrulanamadı denir, tahmin edilmez.
+    wait_s = float(cfg.get("guard", {}).get("loopback_wait_s", 8))
+    after, grown = None, 0
+    while True:
+        peak, grown = _region_peak_db(sysw, size0, bps)
+        if peak is not None and (after is None or peak > after):
+            after = peak
+        if after is not None and after > -75:
+            break
+        if time.time() - t0 >= wait_s:
+            break
+        time.sleep(0.25)
+    waited = round(time.time() - t0, 1)
+    grown_s = round(grown / bps, 1) if bps else 0.0
+    verdict = ("tamam" if after is not None and after > -75 else
+               "dogrulanamadi" if grown_s < wait_s * 0.5 else "ton-yok")
+    E.log(session, "loopback.test", once_db=before,
+          sonra_db=None if after is None else round(after, 1),
+          bekledi_s=waited, yazilan_s=grown_s, sonuc=verdict)
 
+    if verdict == "tamam":
+        print(f"  ✓ loopback doğrulandı (test tonu {after:.0f} dBFS olarak yakalandı, "
+              f"{waited:.1f} sn)")
+        return
+    if verdict == "dogrulanamadi":
+        print(f"  ? loopback doğrulanamadı — sys.wav {waited:.0f} sn'de yalnızca "
+              f"{grown_s:.1f} sn büyüdü (kanal sapması nöbetçisi izliyor)")
+        return
     print("\n  ⚠⚠ LOOPBACK ÇALIŞMIYOR — karşı tarafın sesi KAYDEDİLMEYECEK.\n"
-          f"     Test tonu BlackHole'a hiç ulaşmadı (önce {before}, sonra {after:.0f} dBFS).\n"
+          f"     Test tonu BlackHole'a hiç ulaşmadı (önce {before}, sonra {after} dBFS, "
+          f"{grown_s:.1f} sn yeni kayıt incelendi).\n"
           "     Sırayla kontrol et:\n"
           "       1. Teams > Settings > Devices > Speaker -> 'Meeting Output BT'\n"
           "          (kulaklıksızsan 'Meeting Output SPK')\n"
@@ -1035,6 +1074,21 @@ _MIC_DEAD: dict = {"strikes": 0, "restarts": 0, "times": [],
                    # geri çekilme (bkz. _dead_strikes_needed): şu anki parça,
                    # bu parçada hiç ses duyuldu mu, ardışık "sessiz parça" sayısı
                    "part": None, "heard": False, "chain": 0, "ours": None}
+
+
+def _far_quiet_db(g: dict) -> float:
+    """Karşı taraf kanalı bu seviyenin altındaysa "kimse konuşmuyor".
+
+    Ölçüldü, 2026-12-21-1559, sys.wav 4 sn'lik 881 pencere: konuşma -40'ın
+    üstünde (%10'luk dilim -33 dBFS), sessizlik -76…-81; -70…-40 arasında
+    yalnızca 23 pencere. -55 iki kümenin ortası.
+    """
+    return float(g.get("far_quiet_db", -55))
+
+
+def _far_side_db(session: Path, seconds: float) -> float | None:
+    """Karşı taraf kanalının (sys.wav) son N saniyesinin seviyesi."""
+    return _tail_rms_db(session / "sys.wav", seconds)
 
 
 def _dead_strikes_needed(g: dict, chain: int) -> int:
@@ -1287,6 +1341,7 @@ def _recover_mic(cfg: dict, st: dict, session: Path, stamp: str) -> None:
     if lvl >= float(g.get("mic_dead_db", -80)):
         _MIC_DEAD["strikes"] = 0
         _MIC_DEAD["heard"], _MIC_DEAD["chain"] = True, 0
+        _MIC_DEAD["listening"] = False
         return
 
     _MIC_DEAD["strikes"] += 1
@@ -1296,15 +1351,36 @@ def _recover_mic(cfg: dict, st: dict, session: Path, stamp: str) -> None:
 
     waited = _MIC_DEAD["strikes"] * float(g.get("poll_s", 4))
     _MIC_DEAD["strikes"] = 0
+    try:
+        name, idx = _pick_mic(cfg)
+    except SystemExit:
+        return
+    # KARŞI TARAF KONUŞUYORSA YENİDEN KURMA (2026-12-21). Kullanıcı toplantıda
+    # Teams'te mikrofonunu kapatıyor; Bluetooth kulaklık o sırada -97 dBFS
+    # veriyor. 2026-12-21-1559'da bu yüzden 41 yeniden kurma ve 7 "sürekli
+    # kopuyor" uyarısı oldu; ses 9 parçada 17–107 sn sonra AYNI akışta döndü.
+    # Seviye bunu gerçek kopmadan (-94) ayıramıyor; karşı taraf ayırıyor: o
+    # konuşurken senin susman normal, akış ölüyken sen konuşursan o susar ve
+    # iki kanal birlikte sessiz kalır. Cihaz değiştiyse (kulaklık gitti) bu
+    # bekleme YAPILMAZ — o durumda taşımak gerekiyor.
+    if (g.get("rotate_only_when_both_quiet", True)
+            and name == st.get("mic", {}).get("device")):
+        far = _far_side_db(session, 8)
+        if far is not None and far >= _far_quiet_db(g):
+            if not _MIC_DEAD.get("listening"):
+                _MIC_DEAD["listening"] = True
+                E.log(session, "guard.mikrofon.sessiz.karsi.konusuyor",
+                      seviye_db=round(lvl, 1), karsi_db=round(far, 1),
+                      bekledi_s=waited, parca=part)
+                print(f"[guard {stamp}] mikrofon sessiz ({lvl:.0f} dBFS, {waited:.0f} sn) "
+                      f"ama karşı taraf konuşuyor ({far:.0f} dBFS) — dinliyorsun, "
+                      f"akışa dokunulmuyor", flush=True)
+            return
     # Bu parça hiç ses üretmediyse zincir uzar (bir sonraki bekleme iki kat);
     # ses üretmiş bir parçadan sonra açılan yeni parça ilk adımdan başlar.
     _MIC_DEAD["chain"] = (_MIC_DEAD["chain"] + 1) if not _MIC_DEAD["heard"] else 1
     _MIC_DEAD["restarts"] += 1
     _MIC_DEAD["times"].append(now)
-    try:
-        name, idx = _pick_mic(cfg)
-    except SystemExit:
-        return
     print(f"[guard {stamp}] ⚠ mikrofon dijital sessizlikte ({lvl:.0f} dBFS, "
           f"{waited:.0f} sn) — akış yeniden kuruluyor "
           f"({_MIC_DEAD['restarts']}/{max_restarts}; sonraki bekleme "
@@ -1466,6 +1542,36 @@ def _tail_rms_db(wav: Path, seconds: float, sr: int = 16000) -> float | None:
     return 20 * __import__("math").log10(max(rms, 1e-9))
 
 
+def _region_peak_db(wav: Path, start: int, bps: int, win_s: float = 0.25
+                    ) -> tuple[float | None, int]:
+    """`start` baytından sonra yazılmış bölgenin en yüksek kısa pencere seviyesi.
+
+    (dBFS ya da bölge bir pencereden kısaysa None, bölgenin bayt uzunluğu).
+    Bölge yarım saniye geriden başlar: tonun ilk örnekleri tampon sınırına
+    denk gelebilir. 16-bit mono PCM varsayılır (sys.wav böyle yazılıyor).
+    """
+    import struct
+    try:
+        size = wav.stat().st_size
+        lo = max(44, start - bps // 2)
+        lo -= (lo - 44) % 2
+        with open(wav, "rb") as fh:
+            fh.seek(lo)
+            raw = fh.read(max(0, size - lo))
+    except OSError:
+        return None, 0
+    grown = max(0, size - start)
+    win = max(2, int(win_s * bps) // 2 * 2)
+    best = None
+    for i in range(0, len(raw) - win + 1, win):
+        vals = struct.unpack(f"<{win // 2}h", raw[i:i + win])
+        acc = sum(v * v for v in vals) / len(vals)
+        db = 20 * __import__("math").log10(max(acc ** 0.5 / 32768.0, 1e-9))
+        if best is None or db > best:
+            best = db
+    return best, grown
+
+
 def _watch_silence(cfg: dict, st: dict, session: Path, stamp: str) -> None:
     """Bir kanal ANLAMLI şekilde uzun süre sessizse bir kez uyarır.
 
@@ -1503,9 +1609,10 @@ def _watch_silence(cfg: dict, st: dict, session: Path, stamp: str) -> None:
          "Karşı taraf KAYDEDİLMİYOR",
          "Toplantı uygulamasının hoparlör ayarını 'Meeting Output BT/SPK' yap "
          "(Teams: Settings > Devices · Meet/Zoom: ayarlar > Ses > Hoparlör)."),
-        ("mic", mic_wav, True,
-         "Senin mikrofonun veri göndermiyor",
-         "Bluetooth kulaklıkta HFP bağlantısı kopmuş olabilir; kulaklığı çıkarıp tak."),
+        # Mikrofonun uzun sessizliği burada DEĞİL, `_watch_mic_both_silent`
+        # içinde: tek başına mikrofon sessizliği sen dinlerken de oluyor
+        # (2026-12-21: 16:50'deki "2 dakikadır sessiz" uyarısı, karşı taraf
+        # saniyelerin %93'ünde konuşurken çıktı).
     ]
     for key, wav, precondition, label, hint in checks:
         # Uyarı anahtarı: ikisinin başlığı aynı ("⚠ Kayıt sorunu"), anahtar
@@ -1524,6 +1631,91 @@ def _watch_silence(cfg: dict, st: dict, session: Path, stamp: str) -> None:
                        level="error", open_path=session, key=f"{key}-silent-long")
         else:
             _SILENT_STREAK[key] = 0
+
+
+_BOTH_QUIET: dict = {"s": 0.0, "far_heard": False}
+
+
+def both_quiet_step(state: dict, mic_db: float | None, far_db: float | None,
+                    poll: float, g: dict) -> bool:
+    """Bir guard turu: iki kanal birlikte ne kadar süredir sessiz; uyarı zamanı mı.
+
+    Saf fonksiyon — guard da, kayıtlı toplantılarda yeniden oynatma da bunu
+    çağırıyor. Sayaç yalnızca karşı taraf en az bir kez duyulduktan sonra
+    işler (toplantı başlamadan önceki bekleme odası sayılmaz) ve iki kanaldan
+    biri ses verince sıfırlanır.
+    """
+    quiet_far = _far_quiet_db(g)
+    if far_db is not None and far_db >= quiet_far:
+        state["far_heard"] = True
+    if mic_db is None or far_db is None:
+        return False                   # okunamayan tur: sayaç olduğu gibi kalır
+    if (state["far_heard"] and mic_db < float(g.get("silence_db", -70))
+            and far_db < quiet_far):
+        state["s"] += poll
+    else:
+        state["s"] = 0.0
+        state["ended_logged"] = False
+    return state["s"] >= float(g.get("mic_warn_both_silent_s", 20))
+
+
+def _call_active(cfg: dict) -> bool | None:
+    """Toplantı uygulaması çıkış cihazını hâlâ kullanıyor mu (izleyicinin
+    durdurma sinyalinin aynısı). Okunamazsa None — o zaman uyarı engellenmez."""
+    try:
+        import audiowatch as AW
+        name = (cfg.get("autostart", {}) or {}).get("stop_device") or \
+            audiodev.pick_output_profile(cfg)[0]
+        dev = AW._find_device(name, False) if name else None
+        return None if dev is None else bool(AW.is_running(dev))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _watch_mic_both_silent(cfg: dict, st: dict, session: Path, stamp: str) -> None:
+    """Mikrofon VE karşı taraf birlikte susuyorsa uyar — tek başına mikrofon değil.
+
+    Kullanıcı 2026-12-21: "benden ses gitmediğinde karşı taraf konuşmak için
+    30 sn beklemeyecektir, 15–20 sn daha makul." Yeniden oynatıldı (Bluetooth
+    kulaklıkla 12 toplantı, ~8,5 saat): toplantı ortasında 16 sn eşiği 3, 20 sn
+    eşiği 1 uyarı verirdi (hepsi kimsenin konuşmadığı duraklamalar); eski kural
+    aynı kayıtlarda 244 kez yeniden kurmuştu. Yeniden kurma 12 sn'de olduğu
+    için 20 sn kurtarmayı geciktirmiyor, yalnızca uyarıyı.
+    Uyarı, mikrofon yeniden ses taşıyınca `_resolve_mic_warnings` ile kalkar.
+    """
+    g = cfg.get("guard", {})
+    if not g.get("watch_mic_both_silent", True):
+        return
+    poll = float(g.get("poll_s", 4))
+    mic_db = _tail_rms_db(session / f"mic.part{st['mic']['part']:02d}.wav", poll)
+    far_db = _far_side_db(session, poll)
+    if not both_quiet_step(_BOTH_QUIET, mic_db, far_db, poll, g):
+        return
+    if "mic" in _WARNED:
+        return
+    secs = _BOTH_QUIET["s"]
+    # TOPLANTI BİTTİYSE UYARMA. Yeniden oynatma (13 toplantı) gösterdi: iki
+    # kanalın birlikte sustuğu en yaygın an vedalaşmadan sonraki saniyeler —
+    # izleyici kaydı çıkış 25 sn boşta kalınca durduruyor, uyarı ondan önce
+    # çıkıyordu (12 toplantının 6'sında). Aynı sinyal: Teams çağrı boyunca
+    # çıkış cihazını açık tutuyor; kapattıysa çağrı bitmiştir.
+    if _call_active(cfg) is False:
+        if not _BOTH_QUIET.get("ended_logged"):
+            _BOTH_QUIET["ended_logged"] = True
+            E.log(session, "guard.iki.kanal.sessiz.cagri.bitmis", sure_s=secs)
+            print(f"[guard {stamp}] {secs:.0f} sn'dir iki kanal da sessiz ama çıkış "
+                  f"boşta (çağrı bitmiş) — uyarı yok", flush=True)
+        return
+    _WARNED.add("mic")
+    print(f"[guard {stamp}] ⚠ {secs:.0f} sn'dir ne mikrofon ne karşı taraf duyuluyor "
+          f"(mic {mic_db:.0f}, karşı {far_db:.0f} dBFS)", flush=True)
+    E.log(session, "guard.iki.kanal.sessiz", sure_s=secs, mic_db=round(mic_db, 1),
+          karsi_db=round(far_db, 1), parca=st["mic"]["part"])
+    notify("⚠ Kayıt sorunu",
+           "Konuşuyorsan sesin kaydedilmiyor olabilir. Teams'te mikrofonun açık mı? "
+           "Açıksa kulaklığı çıkarıp tak.",
+           subtitle=f"{secs:.0f} sn'dir ne sen ne karşı taraf duyuluyor",
+           level="error", open_path=session, key="mic-silent-long")
 
 
 def _rotate_mic(cfg: dict, st: dict, session: Path, name: str, idx: int) -> None:
@@ -1946,11 +2138,13 @@ def _assemble_mic(session: Path, parts: list[dict]) -> None:
         d = max(0.0, (ep - ref)) if (ep and ref) else 0.0
         delays.append(int(d * 1000))
 
+    repaired = _repair_f32_parts(session, live, delays)
+
     if len(live) == 1:
         # Tek parça: gecikme uygulanmadan olduğu gibi mic.wav olur. Yerleşim
         # haritası yine yazılmalı — timeline.py mikrofon kanalının zaman
         # düzeltmesini buradan kuruyor.
-        _write_parts_map(session, live, delays, ref)
+        _write_parts_map(session, live, delays, ref, repaired)
         (session / live[0]["file"]).replace(out)
         return
 
@@ -1972,12 +2166,62 @@ def _assemble_mic(session: Path, parts: list[dict]) -> None:
 
     print(f"  {len(live)} mikrofon parçası birleştirildi "
           f"(gecikmeler: {', '.join(f'{d/1000:.1f}s' for d in delays)})")
-    _write_parts_map(session, live, delays, ref)
+    _write_parts_map(session, live, delays, ref, repaired)
     _cleanup_parts(session, parts, out)
 
 
+def _repair_f32_parts(session: Path, live: list[dict], delays: list[int]) -> set[str]:
+    """float32'yi s16 diye yazılmış parçaları birleştirmeden ÖNCE onarır.
+
+    2026-12-21-1559: guard 5. parçanın iki kat hızlı yazdığını gördü ve kanalı
+    yeniden kurdu, ama o parça mic.wav'a 102 sn'lik -16 dBFS gürültü olarak
+    girdi (gerçekte 51 sn'lik sessizlikti). Karar `repairmic.part_f32_verdict`
+    içinde, `meet repair-mic` ile aynı ilkelerle: emin değilse dokunmaz.
+    Orijinal `mic.partNN.f32-as-s16.wav` adıyla kalır; olay günlüğüne yazılır.
+    Döner: onarılan parça dosyalarının adları (zaman haritası için).
+    """
+    from common import load_config
+    if not load_config().get("post_process", {}).get("repair_f32_parts", True):
+        return set()
+    try:
+        import repairmic as RM
+    except Exception as exc:  # noqa: BLE001 — numpy yoksa birleştirme yine sürsün
+        print(f"  ⚠ parça onarımı denetlenemedi: {exc}")
+        return set()
+    try:
+        sys_end = _dur(session / "sys.wav")
+    except Exception:  # noqa: BLE001
+        sys_end = 0.0
+    done: set[str] = set()
+    for i, p in enumerate(live):
+        start = delays[i] / 1000.0
+        end = delays[i + 1] / 1000.0 if i + 1 < len(delays) else sys_end
+        f = session / p["file"]
+        try:
+            v = RM.part_f32_verdict(f, end - start)
+        except Exception as exc:  # noqa: BLE001
+            print(f"  ⚠ {p['file']} denetlenemedi: {exc}")
+            continue
+        if not v.get("repairable"):
+            continue
+        try:
+            orig = RM.convert_part(f, v)
+        except Exception as exc:  # noqa: BLE001
+            print(f"  ⚠ {p['file']} onarılamadı, olduğu gibi kullanılıyor: {exc}")
+            continue
+        done.add(p["file"])
+        E.log(session, "mikrofon.parca.onarildi", parca=p["file"], orijinal=orig.name,
+              dilim_s=v["slot_s"], s16_s=v["s16_s"], f32_s=v["f32_s"],
+              hiza=v["f32"]["align"], sesli_blok=v["f32"]["loud"],
+              konusma_blok=v["f32"]["speechlike"])
+        print(f"  {p['file']}: float32 s16 diye yazılmıştı — onarıldı "
+              f"({v['s16_s']:.1f} → {v['f32_s']:.1f} sn, dilim {v['slot_s']:.1f} sn; "
+              f"orijinal {orig.name})")
+    return done
+
+
 def _write_parts_map(session: Path, live: list[dict], delays: list[int],
-                     ref: float | None) -> None:
+                     ref: float | None, repaired: set[str] | None = None) -> None:
     """Parçaların mic.wav içindeki yerleşimini kalıcı olarak yaz.
 
     `timeline.py` mikrofon kanalının zaman haritasını bu yerleşimden kuruyor.
@@ -1990,7 +2234,11 @@ def _write_parts_map(session: Path, live: list[dict], delays: list[int],
             "ref_epoch": ref,
             "parts": [{"file": p["file"], "log": p["log"],
                        "delay_s": round(d / 1000.0, 3),
-                       "dur_s": round(_dur(session / p["file"]), 3)}
+                       "dur_s": round(_dur(session / p["file"]), 3),
+                       # onarılan parçanın logundaki size= baytları 4 baytlık
+                       # float32 örnekleri sayıyor (timeline.py bunu okur)
+                       **({"log_bytes_per_sample": 4}
+                          if p["file"] in (repaired or ()) else {})}
                       for p, d in zip(live, delays)],
         }, indent=2), encoding="utf-8")
     except OSError as exc:  # noqa: BLE001

@@ -182,6 +182,113 @@ def measure(session: Path, every_s: int = 15) -> dict:
     return out
 
 
+# --------------------------------------------------------------------------
+# TEK PARÇA — kayıt bitip parçalar birleştirilirken (`record._assemble_mic`)
+# --------------------------------------------------------------------------
+#
+# 2026-12-21-1559'da yalnızca 5. parça (duvar 51,6 sn) float32 geldi: s16 gözüyle
+# 102,4 sn, -16 dBFS gürültü (lag-1 -0,01); f32 gözüyle 51,2 sn, -97 dBFS
+# kulaklık sessizliği (lag-1 0,97). Birleştirme onu 102 sn'lik gürültü olarak
+# mic.wav'a koydu. Bütün dosyaya bakan `measure` bunu göremez (dosyanın geri
+# kalanı sağlam, oran ~1). Parça başına aynı üç şart, artı süre şartı:
+# parça ancak f32 süresi duvar dilimine oturuyorsa (%90–102) onarılır. Sessiz
+# bir parçada "konuşma gibi" ölçütü çalışmaz (sesli blok yok); orada kanıt,
+# rastgele s16 baytlarının f32 gözüyle neredeyse hiç geçerli çıkmaması ve
+# sürenin duvar saatine tam oturması.
+
+PART_SUFFIX = ".f32-as-s16.wav"
+
+
+def part_f32_verdict(path: Path, slot_s: float) -> dict:
+    """Bir mikrofon parçası float32-as-s16 mi. Hiçbir şey yazmaz.
+
+    `slot_s`: parçanın duvar saatindeki dilimi (sonraki parçanın başlangıcı −
+    bunun başlangıcı; son parça için sys sonu − başlangıç).
+    """
+    out: dict = {"file": path.name, "repairable": False, "slot_s": round(slot_s, 2)}
+    if path.with_name(path.stem + PART_SUFFIX).exists():
+        out["reason"] = "zaten onarılmış"
+        return out
+    lay = _wav_layout(path)
+    if not lay or slot_s <= 0:
+        out["reason"] = "okunamadı"
+        return out
+    fmt, off, n = lay
+    if (fmt["format"], fmt["channels"], fmt["rate"], fmt["bits"]) != (1, 1, SR, 16):
+        out["reason"] = f"başlık beklenen s16/16k/mono değil: {fmt}"
+        return out
+    s16_s = n / (SR * 2)
+    ratio = s16_s / slot_s
+    out["s16_s"], out["ratio"] = round(s16_s, 2), round(ratio, 3)
+    if not 1.8 <= ratio <= 2.1:
+        out["reason"] = f"s16 süresi dilimin {ratio:.2f} katı — iki kat değil"
+        return out
+    raw = np.memmap(path, dtype=np.uint8, mode="r", offset=off, shape=(n,))
+    s16_loud = [_corr(b.view("<i2")) for b in _blocks(raw, SR * 2, 1)
+                if _db(b.view("<i2") / 32768.0) > LOUD_DB]
+    out["s16_loud_blocks"] = len(s16_loud)
+    if not s16_loud or np.median(s16_loud) > 0.3:
+        out["reason"] = "s16 gözüyle gürültü değil — dokunulmaz"
+        return out
+    best = None
+    for align in (0, 2):
+        r = raw[align:]
+        r = r[:len(r) // 4 * 4]
+        total = bad = loud = speech = 0
+        for b in _blocks(r, SR * 4, 1):
+            total += 1
+            x = b.view("<f4")
+            if not np.all(np.isfinite(x)) or np.mean(np.abs(x) <= 1.0) < 0.999:
+                bad += 1
+                continue
+            if _db(x) > LOUD_DB:
+                loud += 1
+                speech += _corr(x) > SPEECH_CORR
+        cand = {"align": align, "blocks": total, "invalid": bad, "loud": loud,
+                "speechlike": speech}
+        if best is None or (bad, -speech) < (best["invalid"], -best["speechlike"]):
+            best = cand
+    out["f32"] = best
+    if not best["blocks"] or best["invalid"] > best["blocks"] * 0.02:
+        out["reason"] = f"f32 olarak da geçersiz ({best['invalid']}/{best['blocks']}) — dokunulmaz"
+        return out
+    f32_s = (n - best["align"]) / (SR * 4)
+    out["f32_s"] = round(f32_s, 2)
+    if not 0.9 <= f32_s / slot_s <= 1.02:
+        out["reason"] = f"f32 süresi ({f32_s:.1f} sn) dilime ({slot_s:.1f} sn) oturmuyor"
+        return out
+    if best["loud"] and best["speechlike"] < best["loud"] * 0.9:
+        out["reason"] = (f"f32 sesli blokların yalnızca {best['speechlike']}/{best['loud']}'i "
+                         f"konuşma gibi — emin değilim, dokunulmaz")
+        return out
+    out["repairable"] = True
+    return out
+
+
+def convert_part(path: Path, verdict: dict) -> Path:
+    """Onarılabilir parçayı s16'ya çevirir; orijinali `.f32-as-s16.wav` adıyla
+    yanında bırakır (silme yok). Döner: orijinalin yeni yolu."""
+    assert verdict.get("repairable"), verdict
+    fmt, off, n = _wav_layout(path)
+    align = verdict["f32"]["align"]
+    tmp = path.with_name(path.stem + ".repair.tmp.wav")
+    raw = np.memmap(path, dtype=np.uint8, mode="r", offset=off + align,
+                    shape=((n - align) // 4 * 4,))
+    with wave.open(str(tmp), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(SR)
+        step = SR * 4 * 60
+        for i in range(0, len(raw), step):
+            x = np.nan_to_num(raw[i:i + step].view("<f4"), nan=0.0, posinf=0.0, neginf=0.0)
+            w.writeframes((np.clip(x, -1.0, 1.0) * 32767).round().astype("<i2").tobytes())
+    del raw
+    orig = path.with_name(path.stem + PART_SUFFIX)
+    os.replace(path, orig)
+    os.replace(tmp, path)
+    return orig
+
+
 def repair(session: Path, m: dict) -> Path:
     """Ölçüm onarılabilir dediyse yeni mic.wav yazar; orijinali yeniden adlandırır."""
     mic = session / "mic.wav"

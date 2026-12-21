@@ -128,6 +128,12 @@ update.cmd_version(load_config())" ;;
                     echo
                     "$PY" "$ROOT/tests/test_output_restore.py" || exit 1
                     echo
+                    "$PY" "$ROOT/tests/test_listening_quiet.py" || exit 1
+                    echo
+                    "$PY" "$ROOT/tests/test_loopback_selftest.py" || exit 1
+                    echo
+                    "$PY" "$ROOT/tests/test_part_f32.py" || exit 1
+                    echo
                     "$PY" "$ROOT/tests/test_tidy.py" || exit 1
                     echo
                     "$PY" "$ROOT/tests/test_app.py" || exit 1

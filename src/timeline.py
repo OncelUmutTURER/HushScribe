@@ -122,6 +122,22 @@ def mic_parts(session: Path) -> tuple[list[tuple[float, Path]], bool]:
     return out, complete
 
 
+def part_bytes_per_sample(session: Path) -> dict[str, int]:
+    """Birleştirmede float32'den onarılan parçaların log adı → bayt/örnek.
+
+    `record._repair_f32_parts` onardığı parçayı `mic.parts.json`'da
+    `log_bytes_per_sample: 4` diye işaretliyor: o parçanın logundaki `size=`
+    4 baytlık örnek sayıyor. Bilmeden okunursa parça iki kat uzun görünür.
+    """
+    pmap = work_path(session, "mic.parts.json")
+    try:
+        d = json.loads(pmap.read_text(encoding="utf-8"))
+        return {Path(p["log"]).name: int(p.get("log_bytes_per_sample", 2))
+                for p in d["parts"]}
+    except (OSError, KeyError, ValueError, TypeError, json.JSONDecodeError):
+        return {}
+
+
 def _wav_seconds(p: Path, sr: int) -> float:
     try:
         return max(0.0, (p.stat().st_size - WAV_HEADER) / (sr * 2))
@@ -189,10 +205,13 @@ def build(session: Path, cfg: dict) -> dict[str, list[list[float]]]:
     if len(parts) == 1:
         # Tek parça: `_assemble_mic` gecikme UYGULAMADAN dosyayı olduğu gibi
         # mic.wav yapıyor, yani dosya konumu = parçanın kendi konumu.
-        micp = [(f, parts[0][0] + w) for f, w in log_pairs(parts[0][1], mic_sr)]
+        one = parts[0][1]
+        micp = [(f, parts[0][0] + w) for f, w in
+                log_pairs(one, mic_sr * part_bytes_per_sample(session).get(one.name, 2) // 2)]
     else:
+        bps = part_bytes_per_sample(session)
         for delay, log in parts:
-            for f, w in log_pairs(log, mic_sr):
+            for f, w in log_pairs(log, mic_sr * bps.get(log.name, 2) // 2):
                 micp.append((delay + f, delay + w))
         micp.sort(key=lambda x: x[0])
     # Harita monoton olmalı: parçalar çakışırsa (ölmeyen eski ffmpeg) duvar
