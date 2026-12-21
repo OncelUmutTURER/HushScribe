@@ -7,6 +7,7 @@ import difflib
 import json
 import sys
 import traceback
+from collections import Counter
 from pathlib import Path
 
 import events as E
@@ -53,6 +54,19 @@ def drop_bleed(rows: list[dict], me: str, threshold: float = 0.80) -> tuple[list
                 continue
         keep.append(r)
     return keep, dropped
+
+
+def bleed_dropped_langs(before: list[dict], kept: list[dict]) -> dict:
+    """`drop_bleed`'in attığı mic segmentlerinin dil dağılımı.
+
+    NEDEN: meta'daki `mic_segments` / `mic_langs` whisper'ın ham çıktısı, satırlar ise
+    filtre sonrası. `meet split` mutabakatı ikisini karşılaştırınca atılan segment
+    kadar fark buluyordu (2026-12-21 kaydında 371 ≠ 372). Sayı tek başına yetmiyor,
+    dil dağılımını da tutturmak için atılanların dili gerekiyor.
+    """
+    ids = {id(r) for r in kept}
+    return dict(Counter(r.get("lang") for r in before
+                        if r.get("channel") == "mic" and id(r) not in ids and r.get("lang")))
 
 
 def write_transcript(session: Path, rows: list[dict], meta: dict, cfg: dict) -> Path:
@@ -218,8 +232,11 @@ def do_transcribe(session: Path, cfg: dict) -> Path:
             print("  ⚠ ffmpeg ilerleme logu okunamadı — zaman ekseni DÜZELTİLMEDİ "
                   "(kanallar birbirinden kaymış olabilir)")
 
-    rows = merge(mic_segs, sys_segs, cfg["me"]["label"])
-    rows, dropped = drop_bleed(rows, cfg["me"]["label"])
+    merged = merge(mic_segs, sys_segs, cfg["me"]["label"])
+    rows, dropped = drop_bleed(merged, cfg["me"]["label"])
+    # mic_segments/mic_langs whisper sayısı olarak KALIYOR (başlık onu anlatıyor);
+    # atılanların dili ayrıca yazılıyor ki bölme mutabakatı tahmin etmeden tutsun.
+    meta["bleed_dropped_langs"] = bleed_dropped_langs(merged, rows)
     # Süre de düzeltilmiş eksende olmalı; yukarıda dosya zamanından hesaplanmıştı.
     meta["duration"] = max([r["end"] for r in rows] or [meta.get("duration", 0)])
     meta["bleed_dropped"] = dropped

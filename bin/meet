@@ -92,6 +92,8 @@ update.cmd_version(load_config())" ;;
                     echo
                     "$PY" "$ROOT/tests/test_resplit.py" || exit 1
                     echo
+                    "$PY" "$ROOT/tests/test_split_bleed.py" || exit 1
+                    echo
                     "$PY" "$ROOT/tests/test_autostop.py" || exit 1
                     echo
                     "$PY" "$ROOT/tests/test_trim.py" || exit 1

@@ -38,7 +38,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import subprocess  # noqa: E402
 
 from common import (FFMPEG, STAMP_RE, fmt_ts, find_output,  # noqa: E402
-                    load_config, resolve_session, session_stamp, work_glob)
+                    load_config, resolve_session, session_stamp, work_glob,
+                    work_path)
 
 FFPROBE = FFMPEG.replace("ffmpeg", "ffprobe")
 
@@ -112,6 +113,85 @@ def _meta_for(rows: list[dict], base: dict, title: str,
         "split_from": source,
         "split_at_s": round(at, 2),
     }
+
+
+def bleed_adjusted(session: Path, base: dict,
+                   rows: list[dict]) -> tuple[dict, str | None, str | None]:
+    """Mutabakatta "orijinal" sayılacak mic sayıları: whisper − sızıntı filtresi.
+
+    NEDEN: meta'daki `mic_segments` / `mic_langs` whisper'ın ham çıktısından yazılıyor,
+    sonra `drop_bleed` mic segmenti atabiliyor (`bleed_dropped`). Satırlar filtre
+    sonrası olduğu için bölme bu toplantıları hep reddediyordu (2026-12-21 kaydında
+    371 ≠ 372). Ölçüldü: 248 transkriptin 8'inde fark tam `bleed_dropped` kadar.
+
+    TAHMİN YOK: atılanlar ya meta'daki `bleed_dropped_langs`'tan (yeni transkriptler)
+    ya da `mic.transcript.json` ile satırların BİREBİR karşılaştırılmasından bulunur.
+    İkisi de doğrulanamazsa sorun döner ve bölme reddedilir. Gerçek bir satır kaybı
+    "sızıntıydı" diye örtülmesin diye eksik sayısı `bleed_dropped`'u tam tutmalı.
+
+    Dönen: (beklenen {"mic_segments", "mic_langs"}, açıklama, sorun).
+    """
+    want = {"mic_segments": base.get("mic_segments"),
+            "mic_langs": dict(base.get("mic_langs") or {})}
+    n = int(base.get("bleed_dropped") or 0)
+    if n <= 0 or want["mic_segments"] is None:
+        return want, None, None
+
+    def minus(langs: dict) -> dict | None:
+        if sum(langs.values()) != n:
+            return None
+        c = Counter(want["mic_langs"])
+        c.subtract(langs)
+        if any(v < 0 for v in c.values()):
+            return None
+        return {k: v for k, v in c.items() if v}
+
+    if "bleed_dropped_langs" in base:
+        langs = {k: int(v) for k, v in (base.get("bleed_dropped_langs") or {}).items()}
+        ml = minus(langs)
+        if ml is None:
+            return want, None, (f"sızıntı kaydı tutarsız: bleed_dropped {n}, "
+                                f"bleed_dropped_langs {langs}")
+        return ({"mic_segments": want["mic_segments"] - n, "mic_langs": ml},
+                f"sızıntı filtresi {n} mic segmenti atmıştı {langs} — orijinal "
+                f"sayılardan düşüldü", None)
+
+    p = work_path(session, "mic.transcript.json")
+    why = f"sızıntı filtresi {n} mic segmenti atmış ama hangileri olduğu doğrulanamıyor"
+    if not p.exists():
+        return want, None, f"{why} (mic.transcript.json yok)"
+    try:
+        segs = json.loads(p.read_text(encoding="utf-8"))["segments"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return want, None, f"{why} (mic.transcript.json okunamadı)"
+    if len(segs) != want["mic_segments"]:
+        return want, None, (f"{why} (mic.transcript.json {len(segs)} segment, "
+                            f"meta {want['mic_segments']})")
+    wl = dict(Counter(s.get("lang") for s in segs if s.get("lang")))
+    if want["mic_langs"] and wl != want["mic_langs"]:
+        return want, None, f"{why} (mic.transcript.json dilleri {wl}, meta {want['mic_langs']})"
+    kept = Counter(r.get("text") for r in rows if r.get("channel") == "mic")
+    have = Counter(s.get("text") for s in segs)
+    missing, extra = have - kept, kept - have
+    if extra:
+        return want, None, (f"{why} ({sum(extra.values())} mic satırı whisper "
+                            f"çıktısında yok)")
+    if sum(missing.values()) != n:
+        return want, None, (f"{why} (whisper'a göre {sum(missing.values())} mic "
+                            f"segmenti eksik, bleed_dropped {n})")
+    langs: Counter = Counter()
+    for text, k in missing.items():
+        ls = {s.get("lang") for s in segs if s.get("text") == text}
+        if len(ls) != 1 or None in ls:
+            return want, None, f"{why} ({text!r} birden çok dilde geçiyor)"
+        langs[ls.pop()] += k
+    ml = minus(dict(langs))
+    if ml is None:
+        return want, None, f"{why} (atılanların dili {dict(langs)} meta'yı tutmuyor)"
+    shown = ", ".join(repr(t) for t in list(missing)[:3]) + (" …" if len(missing) > 3 else "")
+    return ({"mic_segments": want["mic_segments"] - n, "mic_langs": ml},
+            f"sızıntı filtresi {n} mic segmenti atmıştı ({shown}) — "
+            f"mic.transcript.json ile doğrulandı, orijinal sayılardan düşüldü", None)
 
 
 def _wav_duration(p: Path) -> float:
@@ -340,8 +420,14 @@ def split(session: Path, at: float, dry: bool = False,
     m1 = _meta_for(first, base, "", session.name, at)
     m2 = _meta_for(second, base, "", session.name, at)
     problems = []
+    adj, bleed_note, bleed_problem = bleed_adjusted(session, base, rows)
+    ref = {**base, **adj}
+    if bleed_note:
+        print(f"  ({bleed_note})")
+    if bleed_problem:
+        problems.append(bleed_problem)
     for key in ("mic_segments", "sys_segments"):
-        got, want = m1[key] + m2[key], base.get(key)
+        got, want = m1[key] + m2[key], ref.get(key)
         mark = "✓" if want is None or got == want else "✗"
         if mark == "✗":
             problems.append(f"{key}: {got} ≠ {want}")
@@ -349,7 +435,7 @@ def split(session: Path, at: float, dry: bool = False,
               + (f"   (orijinal {want})" if want is not None else ""))
     for key in ("mic_langs", "sys_langs"):
         got = Counter(m1[key]) + Counter(m2[key])
-        want = base.get(key) or {}
+        want = ref.get(key) or {}
         mark = "✓" if not want or dict(got) == dict(want) else "✗"
         if mark == "✗":
             problems.append(f"{key}: {dict(got)} ≠ {want}")

@@ -16,6 +16,23 @@ default changed, the entry tells you what was measured.
 
 ## [Unreleased]
 
+## [1.3.4] — 2026-12-21
+
+### Fixed
+
+- **`meet split` no longer refuses meetings where the bleed filter dropped a
+  microphone line.** The header counts (`mic_segments`, `mic_langs`) are whisper's
+  raw output; the rows are written after `drop_bleed` removes microphone lines
+  that repeat the far side. The split's reconciliation compared row counts with
+  the raw counts and stopped with "mic_segments: 371 ≠ 372". No row was lost.
+  Measured: in 8 of 248 transcripts the filter had dropped at least one line,
+  and in all 8 the difference was exactly `bleed_dropped`, so none of them could
+  be split. The reconciliation now subtracts the dropped lines, but only when it
+  can prove which ones they were: from `bleed_dropped_langs` (written by new
+  transcripts), or by matching `mic.transcript.json` against the rows one to one.
+  If that proof is missing or does not add up (an extra row loss, an edited
+  line, an ambiguous language) the split still refuses and writes nothing.
+
 ## [1.3.3] — 2026-12-21
 
 ### Fixed
