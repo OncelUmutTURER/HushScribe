@@ -63,6 +63,7 @@ def run(first: bytes, later: list[tuple[float, bytes]]) -> list[str]:
     tone = d / "tone.wav"
     tone.write_bytes(b"x")
     warnings: list[str] = []
+    RESULTS.clear()
 
     def writer():
         for delay, chunk in later:
@@ -79,14 +80,25 @@ def run(first: bytes, later: list[tuple[float, bytes]]) -> list[str]:
             return None
         return real_run(cmd, *a, **k)
 
-    saved = (R.ROOT_TONE, R.notify, R.subprocess.run)
+    saved = (R.ROOT_TONE, R.notify, R.subprocess.run, R.E.log)
     R.ROOT_TONE, R.notify = tone, (lambda *a, **k: warnings.append(a[0]))
     R.subprocess.run = fake_run
+    real_log = R.E.log
+
+    def log(session, kind, **f):
+        if kind == "loopback.test":
+            RESULTS.append(f.get("sonuc"))
+        return real_log(session, kind, **f)
+
+    R.E.log = log
     try:
         R._loopback_selftest(CFG, d)
     finally:
-        R.ROOT_TONE, R.notify, R.subprocess.run = saved
+        R.ROOT_TONE, R.notify, R.subprocess.run, R.E.log = saved
     return warnings
+
+
+RESULTS: list = []
 
 
 def main() -> int:
@@ -99,6 +111,11 @@ def main() -> int:
                 run(_pcm(5, -25), [(0.5, _pcm(2.0, -25, seed=3))]), [])
     ok &= check("dosya hiç büyümüyor (doğrulanamıyor): uyarı YOK, tahmin yok",
                 run(floor, []), [])
+    # 2026-12-22-1334: dosya 1,7 sn'de hiç büyümedi, tondan ÖNCE yazılmış son
+    # yarım saniyedeki -73,5 dBFS ses testi "doğrulandı" diye geçirdi.
+    run(_pcm(5, -73.5), [])
+    ok &= check("büyümeyen dosyada tondan önceki ses 'doğrulandı' SAYILMAZ",
+                RESULTS, ["dogrulanamadi"])
     print("\ngerçek arıza hâlâ yakalanıyor:")
     ok &= check("dosya büyüyor ama yalnızca sessizlik: uyarı VAR",
                 run(_pcm(5, None), [(0.3, _pcm(4.5, None))]), ["⚠ Loopback çalışmıyor"])

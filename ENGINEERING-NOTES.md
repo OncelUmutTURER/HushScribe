@@ -510,6 +510,30 @@ the file did not grow, it says "could not verify" and does not guess. Every
 run is logged as `loopback.test`. The buffering is inferred from the numbers
 above, not measured directly.
 
+*Correction 2026-12-22:* the first version of that search started half a
+second before the pre-play file end "in case the tone straddled a buffer".
+It cannot: bytes written before `afplay` started cannot contain the tone. On
+2026-12-22-1334 the file did not grow at all in 1.7 s and the old far-side
+audio in that half second (−73.5 dBFS) passed the test as "verified". A
+false "verified" is worse than a false alarm. Only bytes written after the
+pre-play end count now.
+
+**The far side is silent while you present.** On 2026-12-22-1334 the
+operator shared their screen and talked; the far side was at −80 dBFS from
+18:03 to 22:08 while the microphone sat at −20 dBFS, and the menu said
+"Karşı taraf KAYDEDİLMİYOR" until the end of a 109-minute meeting. All 13
+far-side silences of 60 s or more in that recording fell while the operator
+was talking; the far-side channel carried speech in 33% of the meeting.
+Far-side silence now counts only in polls where you are not talking either
+(`you_talk_db`, −50); your talking pauses the count, only far-side sound
+resets it. Measured over 5 meetings, silence accumulated that way peaked at
+44 s against the 120 s threshold. Replayed over 16 meetings, the new rule
+warns once (2026-12-16-1621, a 175 s stretch in which nobody spoke on either
+channel); the old rule warned in 3. The warning also clears when the far
+side carries voice again, with the same level-and-correlation test as the
+microphone warnings, and it is not given once the meeting app has released
+the output device.
+
 **Bluetooth measurement trap.** Right after an audio path change, a headset microphone
 opens as a device, reports the correct sample rate, and sends **zero samples** (−91
 dBFS). Once the path settles it works fine (−28.6 dBFS). **Wait at least 20 seconds

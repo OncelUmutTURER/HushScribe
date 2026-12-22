@@ -728,6 +728,7 @@ def cmd_guard() -> None:
 
         # 3) loopback gerçekten ses alıyor mu
         _watch_silence(cfg, st, session, stamp)
+        _resolve_far_side_warning(cfg, st, session, stamp)
 
         # 3b) sen ve karşı taraf birlikte mi susuyorsunuz (mikrofon arızası işareti)
         _watch_mic_both_silent(cfg, st, session, stamp)
@@ -1402,7 +1403,8 @@ def _recover_mic(cfg: dict, st: dict, session: Path, stamp: str) -> None:
 # Burada OLMAYANLAR asla kendiliğinden kalkmaz:
 #   mic-restart-limit  "kaydın kalanı korumasız": guard artık kurtarmıyor; şu an
 #                      ses gelmesi sonradan kopunca kurtarılacağı anlamına gelmez.
-#   sys-silent-long    karşı taraf kanalı — mikrofon seviyesi onu kanıtlamaz.
+#   sys-silent-long    karşı taraf kanalı — mikrofon seviyesi onu kanıtlamaz
+#                      (o, karşı taraf duyulunca `_resolve_far_side_warning` ile kalkar).
 #   anahtarsız her uyarı (çıkış düzeltilemedi, loopback çalışmıyor, …).
 MIC_RECOVERABLE = ("mic-silent-early", "mic-quiet-early", "mic-silent-long")
 
@@ -1547,13 +1549,17 @@ def _region_peak_db(wav: Path, start: int, bps: int, win_s: float = 0.25
     """`start` baytından sonra yazılmış bölgenin en yüksek kısa pencere seviyesi.
 
     (dBFS ya da bölge bir pencereden kısaysa None, bölgenin bayt uzunluğu).
-    Bölge yarım saniye geriden başlar: tonun ilk örnekleri tampon sınırına
-    denk gelebilir. 16-bit mono PCM varsayılır (sys.wav böyle yazılıyor).
+    Yalnızca `start`tan SONRA yazılan baytlar sayılır. 16-bit mono PCM
+    varsayılır (sys.wav böyle yazılıyor).
     """
     import struct
     try:
         size = wav.stat().st_size
-        lo = max(44, start - bps // 2)
+        # GERİYE BAKIŞ YOK (2026-12-22). Tonun çalınmasından ÖNCE yazılmış
+        # baytlarda ton olamaz. 1.3.5'te yarım saniyelik pay vardı; 2026-12-22-
+        # 1334'te dosya hiç büyümeden (0,0 sn) o paydaki eski ses (-73,5 dBFS)
+        # testi "doğrulandı" diye geçirdi. Yanlış güvence, uyarıdan kötüdür.
+        lo = max(44, start)
         lo -= (lo - 44) % 2
         with open(wav, "rb") as fh:
             fh.seek(lo)
@@ -1599,38 +1605,81 @@ def _watch_silence(cfg: dict, st: dict, session: Path, stamp: str) -> None:
     if mic_lvl is not None and mic_lvl > thresh:
         _MIC_WAS_LIVE["v"] = True
 
-    checks = [
-        # 2026-09-24: Google Meet toplantısının 46 dakikasında karşı tarafın sesi
-        # HİÇ kaydedilmedi (sys ortalaması -71 dBFS). Meet sesi Multi-Output'a
-        # değil doğrudan kulaklığa gönderiyordu. Bu uyarı o gün çalışamadı çünkü
-        # kayıtlar 41 saniyede kesiliyordu ve silence_grace_s (240 sn) hiç dolmadı.
-        # İpucu artık uygulamaya özel değil — Teams, Meet, Zoom hepsinde aynı ayar.
-        ("sys", session / "sys.wav", _MIC_WAS_LIVE["v"],
-         "Karşı taraf KAYDEDİLMİYOR",
-         "Toplantı uygulamasının hoparlör ayarını 'Meeting Output BT/SPK' yap "
-         "(Teams: Settings > Devices · Meet/Zoom: ayarlar > Ses > Hoparlör)."),
-        # Mikrofonun uzun sessizliği burada DEĞİL, `_watch_mic_both_silent`
-        # içinde: tek başına mikrofon sessizliği sen dinlerken de oluyor
-        # (2026-12-21: 16:50'deki "2 dakikadır sessiz" uyarısı, karşı taraf
-        # saniyelerin %93'ünde konuşurken çıktı).
-    ]
-    for key, wav, precondition, label, hint in checks:
-        # Uyarı anahtarı: ikisinin başlığı aynı ("⚠ Kayıt sorunu"), anahtar
-        # olmadan menüde biri ötekini gizliyordu.
-        lvl = _tail_rms_db(wav, 20)
-        if lvl is None or not precondition:
-            continue
-        if lvl < thresh:
-            _SILENT_STREAK[key] += 1
-            if _SILENT_STREAK[key] >= need and key not in _WARNED:
-                _WARNED.add(key)
-                mins = need * poll / 60
-                print(f"[guard {stamp}] ⚠ {label} — {mins:.0f} dakikadır sessiz "
-                      f"({lvl:.0f} dBFS)\n         {hint}", flush=True)
-                notify("⚠ Kayıt sorunu", hint, subtitle=f"{label} ({mins:.0f} dk)",
-                       level="error", open_path=session, key=f"{key}-silent-long")
-        else:
-            _SILENT_STREAK[key] = 0
+    # 2026-09-24: Google Meet toplantısının 46 dakikasında karşı tarafın sesi
+    # HİÇ kaydedilmedi (sys ortalaması -71 dBFS). Meet sesi Multi-Output'a
+    # değil doğrudan kulaklığa gönderiyordu. Bu uyarı o gün çalışamadı çünkü
+    # kayıtlar 41 saniyede kesiliyordu ve silence_grace_s (240 sn) hiç dolmadı.
+    # İpucu artık uygulamaya özel değil — Teams, Meet, Zoom hepsinde aynı ayar.
+    #
+    # SEN KONUŞURKEN SAYMA (2026-12-22). 2026-12-22-1334'te kullanıcı ekran
+    # paylaşıp konuşurken karşı taraf 2 dk sustu ve "Karşı taraf KAYDEDİLMİYOR"
+    # çıktı; oysa kanal sağlamdı (toplantının %33'ü konuşma, ≥60 sn'lik 13
+    # sessizliğin hepsi kullanıcı konuşurken). Sen konuşurken karşı tarafın
+    # susması normaldir: o turlar sayaca EKLENMEZ ama sayacı da sıfırlamaz;
+    # yalnızca karşı tarafın sesi sıfırlar. Ölçüldü, 5 toplantı, 4 sn'lik
+    # pencereler: bu şekilde biriken sessizlik en fazla 44 sn (eşik 120 sn).
+    # Uzun Mikrofon uyarısı burada DEĞİL, `_watch_mic_both_silent` içinde.
+    if not _MIC_WAS_LIVE["v"]:
+        return
+    far = _tail_rms_db(session / "sys.wav", poll)
+    if far is None:
+        return
+    if far >= thresh:
+        _SILENT_STREAK["sys"] = 0
+        _SILENT_STREAK["sys_ended_logged"] = 0
+        return
+    you = _tail_rms_db(mic_wav, poll)
+    if you is not None and you >= float(g.get("you_talk_db", -50)):
+        return                         # sen konuşuyorsun: sayaç durur
+    _SILENT_STREAK["sys"] += 1
+    if _SILENT_STREAK["sys"] < need or "sys" in _WARNED:
+        return
+    secs = _SILENT_STREAK["sys"] * poll
+    # Çağrı bittiyse (toplantı uygulaması çıkışı bıraktı) karşı tarafın
+    # susması beklenir — `_watch_mic_both_silent` ile aynı kontrol.
+    if _call_active(cfg) is False:
+        if not _SILENT_STREAK.get("sys_ended_logged"):
+            _SILENT_STREAK["sys_ended_logged"] = 1
+            E.log(session, "guard.karsi.sessiz.cagri.bitmis", sure_s=secs)
+        return
+    _WARNED.add("sys")
+    label = "Karşı taraf KAYDEDİLMİYOR"
+    hint = ("Toplantı uygulamasının hoparlör ayarını 'Meeting Output BT/SPK' yap "
+            "(Teams: Settings > Devices · Meet/Zoom: ayarlar > Ses > Hoparlör).")
+    print(f"[guard {stamp}] ⚠ {label} — sen konuşmuyorken {secs:.0f} sn'dir sessiz "
+          f"({far:.0f} dBFS)\n         {hint}", flush=True)
+    E.log(session, "guard.karsi.sessiz", sure_s=secs, karsi_db=round(far, 1))
+    notify("⚠ Kayıt sorunu", hint, subtitle=f"{label} ({secs / 60:.0f} dk)",
+           level="error", open_path=session, key="sys-silent-long")
+
+
+def _resolve_far_side_warning(cfg: dict, st: dict, session: Path, stamp: str) -> None:
+    """"Karşı taraf KAYDEDİLMİYOR" uyarısı, karşı taraf kanalında yeniden SES
+    duyulunca kalkar (2026-12-22: kullanıcı uyarının hiç kalkmadığını bildirdi).
+
+    Mikrofon uyarılarıyla aynı ölçüt (`mic_ok_db`, `mic_ok_lag1`, 8 sn), ama
+    sys.wav üzerinde: karşı tarafın sesi kaydediliyorsa sorun yok demektir.
+    SENİN sesin bu uyarıyı kaldırmaz — karşı tarafı kanıtlamaz.
+    """
+    g = cfg.get("guard", {})
+    if not g.get("resolve_mic_warnings", True):
+        return
+    if "sys-silent-long" not in {NT._key(w) for w in NT.read_warnings(session)}:
+        return
+    m = _tail_voice(session / "sys.wav", 8)
+    if m is None:
+        return
+    lvl, lag1 = m
+    ok_db = float(g.get("mic_ok_db", -60))
+    ok_lag1 = float(g.get("mic_ok_lag1", 0.3))
+    if lvl < ok_db or lag1 < ok_lag1:
+        return
+    if NT.resolve(session, "sys-silent-long", reason="karsi-taraf-ses-veriyor",
+                  seviye_db=round(lvl, 1), lag1=round(lag1, 2), esik_db=ok_db):
+        print(f"[guard {stamp}] ✓ uyarı kalktı: sys-silent-long — karşı taraf "
+              f"duyuluyor ({lvl:.0f} dBFS, lag-1 {lag1:.2f})", flush=True)
+        _WARNED.discard("sys")
+        _SILENT_STREAK["sys"] = 0
 
 
 _BOTH_QUIET: dict = {"s": 0.0, "far_heard": False}

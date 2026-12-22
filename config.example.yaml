@@ -299,6 +299,13 @@ guard:
   silence_grace_s: 90     # say nothing during the first 1.5 minutes
   silence_window_s: 120   # this much UNINTERRUPTED silence is needed
   silence_db: -70
+  # The far side being silent while YOU talk is normal (you are presenting).
+  # Those polls neither count nor reset the far-side silence; only far-side
+  # sound resets it. Measured over 5 meetings: silence accumulated this way
+  # peaked at 44 s; on 2026-12-22 the old rule warned "Karşı taraf
+  # KAYDEDİLMİYOR" during a presentation. The warning also clears by itself
+  # once the far side carries voice again (mic_ok_db / mic_ok_lag1 on sys.wav).
+  you_talk_db: -50
 
 # Automatic recording. Start and stop watch DIFFERENT devices, deliberately:
 #   start -> MICROPHONE input. The meeting app opens it when the call starts.

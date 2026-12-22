@@ -134,6 +134,8 @@ update.cmd_version(load_config())" ;;
                     echo
                     "$PY" "$ROOT/tests/test_part_f32.py" || exit 1
                     echo
+                    "$PY" "$ROOT/tests/test_far_side_silence.py" || exit 1
+                    echo
                     "$PY" "$ROOT/tests/test_tidy.py" || exit 1
                     echo
                     "$PY" "$ROOT/tests/test_app.py" || exit 1

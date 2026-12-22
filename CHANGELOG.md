@@ -16,6 +16,23 @@ default changed, the entry tells you what was measured.
 
 ## [Unreleased]
 
+## [1.3.6] — 2026-12-22
+
+### Fixed
+
+- **"Karşı taraf KAYDEDİLMİYOR" no longer fires while you are presenting.**
+  Measured on a 109-minute meeting: the far side was silent for minutes while
+  you talked, the channel was fine (speech in 33% of it), and the warning
+  stayed in the menu to the end. Far-side silence now counts only while you
+  are not talking either. Replayed over 16 meetings: 1 warning instead of 3.
+- **That warning now clears itself** once the far side is heard again.
+- **The loopback self-test could say "verified" without hearing the tone.**
+  Introduced in 1.3.5: the search also looked at half a second of audio
+  written before the tone was played. On one recording the file did not
+  grow at all and that older audio passed the test. Only audio written after
+  the tone is played counts now; if none arrives the test says it could not
+  verify.
+
 ## [1.3.5] — 2026-12-21
 
 ### Fixed
