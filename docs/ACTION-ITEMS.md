@@ -21,7 +21,8 @@ Rules:
 - Write the entire report in English.
 - Keep technical terms, product/company/site names and industry jargon EXACTLY as
   spoken; do not translate them.
-- The label "Me" is the person who recorded the meeting. SPEAKER_00, SPEAKER_01 and so
+- The label "Me" is the person who recorded the meeting. A real name as a label was
+  recognised by voice: use it as it is. SPEAKER_00, SPEAKER_01 and so
   on are the other participants; if the transcript makes a real name recoverable
   (someone addresses them by name), add it in brackets: SPEAKER_01 (likely Ahmet).
 - Invent nothing that is not in the transcript. Where unsure, write "unclear".
@@ -131,6 +132,8 @@ Each meeting is a folder `~/Meetings/YYYY-MM-DD-HHMM[-title]/`. The leading
    mention it in your reply so it can be added — do not edit the glossary yourself.
 3. **Read the transcript.** Format is `**[HH:MM:SS] Speaker:** text`.
    - `<YOUR NAME>` is the user, from the microphone channel; that label is always right.
+   - A real name as a label (listed under "Sesinden tanınanlar" in the header) was
+     recognised by voice. Use it as it is, unless the conversation clearly contradicts it.
    - `SPEAKER_00 / SPEAKER_01 / …` are the others. If someone is addressed by name, map
      it: `SPEAKER_00 (likely Alex)`. If unsure, leave the label.
    - The header block lists channel levels, languages and warnings. If a warning

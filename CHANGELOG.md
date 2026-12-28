@@ -16,6 +16,28 @@ default changed, the entry tells you what was measured.
 
 ## [Unreleased]
 
+## [1.4.0] — 2026-12-28
+
+### Added
+
+- **Known voices get their name.** Put at least 20 seconds of someone's voice in
+  `<meetings_dir>/_voices/<Name>/` and later transcripts say the name instead of
+  `SPEAKER_01`. Measured on past meetings, each tested without its own sample: 66 of 69
+  named correctly, 3 left as a label, none wrong. The header lists who was recognised
+  and how close the match was.
+- `meet voices` (who is known), `meet voices add` (cut a sample from a past meeting) and
+  `meet voices test` (show what would happen, write nothing).
+
+### Fixed
+
+- **One person no longer shows up as two or three speakers** when their labels sound the
+  same. Measured on 45 meetings: 176 labels became 140, with no two different people
+  joined. The original labels are kept in `sys.diarization.json`.
+- The "transcript ready" notification no longer counts `SPEAKER_??` as a person.
+- **pyannote's usage reporting is switched off.** It was on by default and sent the
+  recording's duration and the speaker settings (no audio, no text) to pyannote's server
+  on every run, which the README said did not happen.
+
 ## [1.3.6] — 2026-12-22
 
 ### Fixed

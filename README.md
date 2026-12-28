@@ -37,6 +37,9 @@ audio apart, and that single decision buys a lot:
 - **"Me" vs "everyone else" is free** — it comes from the channel, not from voice
   fingerprinting. Speaker diarization then only has to separate the people on the far
   side.
+- **People you meet often get their name.** Put a short voice sample of them in a
+  folder and later transcripts say `Ayşe` instead of `SPEAKER_01`. When the match is not
+  clear the label stays: a wrong name is worse than none.
 - **The far side is captured at full quality** even when you are on speakers, because
   it comes from the audio device, not from a microphone pointed at a laptop.
 - **When your headset dies mid-call** (Bluetooth HFP does this constantly) only the
@@ -243,6 +246,9 @@ for exactly three things, and nothing else:
 3. **Whatever you choose to do with the transcript afterwards** — if you paste it into a
    cloud assistant to get action items, that is your decision and your data leaving.
 
+Voice samples and the voiceprints made from them stay in your meetings folder and are
+never sent anywhere. They are biometric data: tell the people whose voice you keep.
+
 **Recording other people has legal and ethical requirements that vary by country and by
 company.** In many places you must tell participants they are being recorded, and in
 some you need their consent. This tool makes recording easy; it does not make it legal.
@@ -258,6 +264,7 @@ src/record.py       capture, device management, the guard process
 src/audiowatch.py   CoreAudio device monitoring, automatic start/stop
 src/transcribe.py   VAD, windowing, language detection, whisper
 src/diarize.py      pyannote, with MPS → CPU fallback
+src/voices.py       joins split speakers, names known voices (local voice samples)
 src/timeline.py     file-time ↔ wall-clock correction (see ENGINEERING-NOTES.md)
 src/pipeline.py     ties it together, writes the transcript
 src/fixterms.py     applies the glossary's correction table

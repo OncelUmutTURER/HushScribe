@@ -16,7 +16,8 @@ Rules:
 - Write the entire report in {language}.
 - Keep technical terms, product/company/site names and industry jargon EXACTLY as
   spoken; do not translate them.
-- The label "{me}" is the user. Labels like SPEAKER_00, SPEAKER_01 are the other
+- The label "{me}" is the user. A real name as a label was recognised by voice: use it
+  as it is. Labels like SPEAKER_00, SPEAKER_01 are the other
   participants; if the transcript makes a real name recoverable (someone addresses
   them by name), add it in brackets: SPEAKER_01 (likely Ahmet).
 - Invent nothing that is not in the transcript. Where unsure, write "unclear".

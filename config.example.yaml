@@ -177,6 +177,20 @@ diarization:
   merge_gap_s: 0.6        # turns from the same speaker this close are merged
   min_speakers: null      # if you know the headcount, setting these helps a lot
   max_speakers: null
+  # Diarization often splits one person into two or three labels. Labels of one
+  # meeting whose voices are at least this similar (cosine) are joined; 0 = off.
+  # Measured on 45 meetings: different people never exceeded 0.61 across meetings
+  # and 0.50 inside one meeting; 0.60 took 176 labels to 140 with no wrong join.
+  merge_similarity: 0.60
+  # Known voices get their name instead of SPEAKER_XX. One sub-folder per person
+  # with at least 20 s of audio: <voices_dir>/<Name>/*.wav (m4a, mp3 work too), or
+  # cut one from a past meeting with `meet voices add`. null = <meetings_dir>/_voices.
+  # A name needs this similarity AND this lead over the runner-up; otherwise the
+  # label stays, because a wrong name is worse than none. name_similarity 0 = off.
+  # 0.65 because two strangers scored 0.61 and 0.62 against somebody they were not.
+  voices_dir: null
+  name_similarity: 0.65
+  name_margin: 0.10
 
 me:
   label: "Me"             # CHANGE ME — how you are labelled in the transcript

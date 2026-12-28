@@ -122,6 +122,7 @@ labelled with the operator's name directly.
 | recording, guard, device selection | `src/record.py` |
 | automatic start/stop | `src/audiowatch.py` |
 | transcription and merge | `src/pipeline.py`, `src/transcribe.py`, `src/diarize.py` |
+| joining split speakers, names by voice | `src/voices.py`, samples in `<meetings_dir>/_voices` |
 | wall-clock correction | `src/timeline.py` |
 | editing a recording | `src/splitmeeting.py`, `src/trimmeeting.py` |
 | glossary corrections | `src/fixterms.py` |

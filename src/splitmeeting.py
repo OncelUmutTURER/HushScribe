@@ -106,6 +106,8 @@ def _meta_for(rows: list[dict], base: dict, title: str,
         "sys_langs": sl,
         "generated_at": dt.datetime.now().isoformat(timespec="seconds"),
         "speakers": sorted({r["speaker"] for r in sysr if r.get("speaker")}),
+        # İsimlerin nereden geldiği iki yarıda da görünmeli: etiket = ses, ikisinde aynı.
+        **({"voices": base["voices"]} if base.get("voices") else {}),
         "diar_device": base.get("diar_device"),
         "diar_fellback": base.get("diar_fellback"),
         # bleed_dropped TAŞINMAZ: birleştirme adımında tüm kayıt için hesaplanmış tek

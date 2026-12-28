@@ -12,6 +12,12 @@ from pathlib import Path
 
 DIAG: dict = {}
 
+# pyannote.audio 4.x kullanım ölçümünü AÇIK kuruyor: her çalıştırmada kayıt süresi,
+# konuşmacı sayısı ayarı ve sürüm otel.pyannote.ai'ye gidiyordu (ses ya da metin değil).
+# Bu araç makineden hiçbir toplantı bilgisi çıkarmamalı. pyannote içe aktarılmadan
+# ÖNCE ayarlanmak zorunda: paket değeri kendi config'inden dolduruyor.
+os.environ["PYANNOTE_METRICS_ENABLED"] = "false"
+
 
 def _resolve_devices(pref: str) -> list[str]:
     import torch
@@ -25,7 +31,8 @@ def _resolve_devices(pref: str) -> list[str]:
     return ["cpu"]
 
 
-def diarize(path: Path, cfg: dict, out_json: Path | None = None, prog=None) -> dict:
+def load_pipeline(cfg: dict, device: str | None = None) -> tuple:
+    """(pipeline, torch). `device` verilmezse ilk uygun cihaza taşınır."""
     import torch
     from pyannote.audio import Pipeline
 
@@ -53,6 +60,13 @@ def diarize(path: Path, cfg: dict, out_json: Path | None = None, prog=None) -> d
         ) from exc
     if pipeline is None:
         raise SystemExit(f"HATA: pyannote {d['model']} None döndü — token geçersiz olabilir.")
+    pipeline.to(torch.device(device or _resolve_devices(d.get("device", "auto"))[0]))
+    return pipeline, torch
+
+
+def diarize(path: Path, cfg: dict, out_json: Path | None = None, prog=None) -> dict:
+    d = cfg["diarization"]
+    pipeline, torch = load_pipeline(cfg, "cpu")
 
     kwargs = {}
     if d.get("min_speakers"):
@@ -116,14 +130,41 @@ def diarize(path: Path, cfg: dict, out_json: Path | None = None, prog=None) -> d
     if cleaned:
         DIAG["cleaned_turns"] = cleaned
         print(f"  [pyannote] {cleaned} mikro/parçalı sıra temizlendi")
+    raw_turns, voices = turns, None
+    if turns and (d.get("merge_similarity", 0.60) or d.get("name_similarity", 0.65)):
+        turns, voices = _apply_voices(path, turns, pipeline, cfg)
     speakers = sorted({t["speaker"] for t in turns})
     print(f"  [pyannote] {len(turns)} konuşma sırası, {len(speakers)} konuşmacı: {', '.join(speakers)}"
           f"  ({DIAG['seconds']} sn, {DIAG['device']})")
 
     out = {"source": str(path), "diagnostics": DIAG, "speakers": speakers, "turns": turns}
+    if voices is not None:
+        out["voices"], out["raw_turns"] = voices, raw_turns
     if out_json:
         out_json.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
     return out
+
+
+def _apply_voices(path: Path, turns: list[dict], pipeline, cfg: dict) -> tuple[list[dict], dict]:
+    """Bölünen etiketleri birleştir, tanınan sesleri adlandır (bkz. voices.py).
+
+    Transkript buna BAĞLI DEĞİL: burada ne patlarsa patlasın ham etiketler kalır ve
+    hata hem ekrana hem kayda yazılır.
+    """
+    t0 = time.time()
+    try:
+        import voices as V
+        new, info = V.relabel(turns, V.load_audio(path), V.pyannote_embedder(pipeline), cfg)
+        info["sure_s"] = round(time.time() - t0, 1)
+        for line in V.summary(info):
+            print(f"  [ses izi] {line}")
+        # Aynı kişi olduğu anlaşılan bitişik sıralar tek sıra olsun; kısa sıra atılmaz.
+        new, _ = _tidy_turns(new, min_turn_s=0.0,
+                             merge_gap_s=float(cfg["diarization"].get("merge_gap_s", 0.6)))
+        return new, info
+    except Exception as exc:  # noqa: BLE001
+        print(f"  ⚠ ses izi adımı atlandı, etiketler olduğu gibi: {type(exc).__name__}: {exc}")
+        return turns, {"hata": f"{type(exc).__name__}: {exc}"[:300]}
 
 
 def _tidy_turns(turns: list[dict], min_turn_s: float, merge_gap_s: float) -> tuple[list[dict], int]:

@@ -85,6 +85,10 @@ def write_transcript(session: Path, rows: list[dict], meta: dict, cfg: dict) -> 
            + _lang_note(meta['sys_lang'], meta.get('sys_langs') or {})]
     if meta.get("speakers"):
         md.append(f"- Tespit edilen konuşmacılar: {', '.join(meta['speakers'])} (+ {cfg['me']['label']})")
+    known = [n for n in (meta.get("voices") or {}).get("isimler", []) if n.get("isim")]
+    if known:
+        md.append("- Sesinden tanınanlar: " + ", ".join(
+            f"{n['isim']} ({n['etiket']}, benzerlik {n['benzerlik']:.2f})" for n in known))
     if meta.get("diar_device"):
         md.append(f"- Diarization cihazı: `{meta['diar_device']}`"
                   + ("  ⚠ MPS başarısız olduğu için CPU kullanıldı" if meta.get("diar_fellback") else ""))
@@ -181,6 +185,10 @@ def do_transcribe(session: Path, cfg: dict) -> Path:
         dia = D.diarize(sys_wav, cfg, work_path(session, "sys.diarization.json"), prog=prog)
         sys_segs = D.assign_speakers(sys_segs, dia["turns"])
         meta["speakers"] = dia["speakers"]
+        if dia.get("voices"):
+            meta["voices"] = {k: dia["voices"][k] for k in ("etiketler", "isimler", "birlesen", "hata")
+                              if dia["voices"].get(k)}
+            E.log(session, "konusmaci.ses_izi", **dia["voices"])
         meta["diar_device"] = dia["diagnostics"].get("device")
         meta["diar_fellback"] = bool(dia["diagnostics"].get("mps_error"))
     else:
@@ -256,7 +264,8 @@ def do_transcribe(session: Path, cfg: dict) -> Path:
     from notify import notify
     langs = set((meta.get("mic_langs") or {})) | set((meta.get("sys_langs") or {}))
     lang_note = "/".join(sorted(langs)) if langs else "?"
-    people = len(meta.get("speakers") or []) + (1 if meta["mic_segments"] else 0)
+    # SPEAKER_?? bir kişi değil, konuşmacısı bulunamayan satırların etiketi.
+    people = len([s for s in meta.get("speakers") or [] if s != "SPEAKER_??"]) + (1 if meta["mic_segments"] else 0)
     prog.finish()
     E.log(session, "transkript.adim.bitti", adim="merge", satir=len(rows),
           konusmaci=meta.get("speakers"))

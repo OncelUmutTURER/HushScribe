@@ -451,6 +451,56 @@ Diarization produces hundredth-of-a-second turns at breath pauses and splits one
 in two; those stick wrong labels onto transcript segments. `min_turn_s` and
 `merge_gap_s` clean them up.
 
+### One person, several labels
+
+Reported as "it thinks there are more speakers than there were". Measured on 45 meetings
+(2026-12-07 to 12-28) with the voiceprint model already inside community-1, so nothing
+new is downloaded. Who was who came from the action-item reports ("likely …"), not from
+hand labelling, and thresholds were chosen on the same meetings; treat the counts as
+optimistic.
+
+| Voiceprint similarity (cosine), at least 30 s of voice each | median | extreme |
+|---|---|---|
+| same person, two meetings | 0.85 | 5th percentile 0.58 |
+| different people, two meetings | 0.16 | highest 0.61 |
+| different people, one meeting | 0.20 | highest 0.50 |
+
+- **Joining labels of one meeting at 0.60** took 176 labels to 140. No two people with
+  different names were joined, and all five meetings whose report said "these labels are
+  all one person" came down to one.
+- **Tuning the clustering did not do it.** On two one-person meetings, threshold 0.6–0.8,
+  Fa 0.03–0.07 and Fb 0.8–8 took 3 labels to 2 at best, never to 1.
+- Groups are compared by their mean, never by their closest pair, so A~B and B~C cannot
+  chain two different people together.
+
+### Naming speakers by voice
+
+Samples per person in `<meetings_dir>/_voices/<Name>/`. Each meeting was tested without
+its own sample, with 36 samples of 15 people:
+
+| | |
+|---|---|
+| people with a sample | 66 of 69 named correctly, 3 left as a label, 0 wrong |
+| people without a sample | 20 of 20 left as a label |
+| every named speaker again, with that person's samples removed | 89 of 89 left as a label |
+
+**Why 0.65 and not 0.60:** at 0.60 two strangers were given somebody else's name (0.605
+and 0.615). At 0.65 none were, with no correct name lost. The runner-up must also be
+0.10 behind; one speaker stayed unnamed for that reason alone.
+
+Refusals, all tested: less than 10 s of voice, less than 20 s of samples, samples in one
+folder that do not resemble each other (below 0.45; two clearly
+different voices were found under one first name), a second label that resembles an already used name, and cutting a sample
+from audio that was trimmed after diarization. If the step fails, the transcript keeps
+the plain labels. It takes 1–4 s per meeting.
+
+### pyannote reported usage by default
+
+pyannote.audio 4.x ships with telemetry on: every run sent the recording's duration, the
+speaker-count settings and the version to `otel.pyannote.ai`. No audio and no text, but
+the README promised there was no such request. `src/diarize.py` now switches it off before
+pyannote is imported.
+
 ---
 
 ## Splitting and trimming

@@ -205,6 +205,30 @@ transcribe:
 Listing your actual languages matters. Whisper knows 99 and wanders into neighbouring
 ones on short, noisy windows; this list is what stops it.
 
+### Names instead of SPEAKER_01 (optional)
+
+Give each person you meet often a folder with at least 20 seconds of their voice:
+
+```
+~/Meetings/_voices/Ayşe/any-name.wav      (m4a and mp3 work too)
+```
+
+The easiest source is a meeting you already have, because it sounds like the next one:
+
+```bash
+meet voices add ~/Meetings/2026-08-20-1430-auto SPEAKER_01 "Ayşe"
+meet voices                 # who is known, and are their samples usable
+meet voices test <folder>   # what it would join and name; writes nothing
+```
+
+Listen to a sample before you trust it. With `--pending` it goes to
+`_voices/_onay-bekleyen/`, and nothing in a folder starting with `_` is used until you
+move it out. Samples from two or three different meetings work better than one long one.
+Two people with the same first name need two folder names; if their samples are mixed in
+one folder, that folder is switched off and `meet voices` says so.
+
+These samples are biometric data. They stay on your machine; tell the people concerned.
+
 ---
 
 ## 7. Verify
